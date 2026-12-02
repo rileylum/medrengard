@@ -6,7 +6,7 @@ disagree, these docs win.
 ## Decision records
 
 - [skills-plan.md](skills-plan.md): the skills, what each settled on, and why.
-- [architecture.md](architecture.md): the cross-project architecture standard (22 decisions).
+- [architecture.md](architecture.md): the cross-project architecture standard (23 decisions).
 - [mvp-plan.md](mvp-plan.md): the meta-harness app MVP (not started).
 
 ## Code here

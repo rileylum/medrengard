@@ -109,6 +109,21 @@ layer of indirection").
     Copier template with `copier check-update` in CI. The standard has a version and changelog;
     every new rule ships with a baseline.
 
+## Infrastructure
+
+23. **Alchemy v2** (`alchemy`, Infrastructure-as-Effects, Apache-2.0) is the default
+    infrastructure-as-code tool for any project that deploys to the cloud (added 2026-12-03). Not
+    in the standard's packages or template until a project first needs it; medrengard itself
+    deploys nothing.
+    - Exact version pinned, upgraded together with Effect (it peers on `effect` ^4.1.4; v2 is beta,
+      breaking changes expected; mostly one author).
+    - Resources and bindings live in `acl/<vendor>/` and provide our own service Layers; feature
+      code never yields a vendor binding directly (decision 3).
+    - `alchemy.run.ts` is the composition root, given its own zone in the boundary config.
+    - Alchemy's real-cloud deploy → assert → destroy tests count as the real-adapter run of the
+      contract suite (decision 13); fakes stay for unit tests. Tests stay on vitest +
+      `@effect/vitest`, not the Bun-only `alchemy-test`.
+
 ## Built into the medrengard skills already
 
 research standing question; design Owns/Reads, contract slices, seams, deletion and two-adapter
