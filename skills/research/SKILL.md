@@ -29,7 +29,9 @@ outside-world survey, say so and suggest splitting.
 ## 2. Researchers
 
 Spawn one fresh sub-agent per approved question, all in parallel, on a Sonnet-class model
-(Claude Code: Agent tool, `model: sonnet`; Codex: a sub-agent or `codex exec` with the equivalent).
+(Claude Code: Agent tool, `model: sonnet`; Codex: a sub-agent or `codex exec` with the equivalent,
+run as `timeout 30m codex exec … < /dev/null > <log> 2>&1`, because off a terminal it waits on stdin
+and hangs silently).
 **Never give them `intent.md` or the request.** Brief each with only:
 
 > Answer this question about the system as it exists today: <question> (<tag>).

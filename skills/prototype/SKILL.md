@@ -44,7 +44,9 @@ One fresh builder per option, all started at once, each given the question, what
 its own option and axis, and its own files, **and nothing about its siblings**. Spread them
 across harnesses where possible (e.g. A Claude, B Codex, C another), each on its strongest model;
 Claude builders and the lead are Opus-class. Each touches only its own files; the lead wires the
-switcher.
+switcher. Start a Codex builder in a herdr tab, or with
+`timeout <limit> codex exec … < /dev/null > <log> 2>&1`: off a terminal, `codex exec` waits for stdin,
+and a background shell never closes it, so the builder would hang without saying so.
 
 ## 3. Gather the evidence
 

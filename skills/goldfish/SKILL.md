@@ -17,9 +17,13 @@ or this conversation. If the design only makes sense with those, that is a findi
 Default (Codex; the user can override harness or model):
 
 ```sh
-codex exec -C <repo> -s read-only --ephemeral [-m <model>] \
-  -o <item folder>/goldfish.html "<brief>" < <item folder>/design.html
+timeout 30m codex exec -C <repo> -s read-only --ephemeral [-m <model>] \
+  -o <item folder>/goldfish.html "<brief>" < <item folder>/design.html > <tmp>/codex-goldfish.log 2>&1
+echo "codex exit=$? (124 = timed out)"
 ```
+
+The design arrives on stdin, so stdin ends; never drop that redirect without `< /dev/null`, or
+`codex exec` waits for input and hangs. If it times out or `goldfish.html` is missing, read the log.
 
 Fallback when the design came from Codex: a fresh Claude sub-agent on the strongest model,
 given only the path to `design.html`, the repo and the same brief.

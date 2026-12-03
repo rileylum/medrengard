@@ -40,11 +40,18 @@ throwaway worktree, never shown the design:
 
 ```sh
 git worktree add --detach <tmp>/challenge-<slug> <top slice branch>
-codex exec -C <tmp>/challenge-<slug> -s read-only --ephemeral [-m <model>] \
+timeout 30m codex exec -C <tmp>/challenge-<slug> -s read-only --ephemeral [-m <model>] \
   -c model_reasoning_effort=xhigh -o <item folder>/adversarial.md \
-  "Read <skill dir>/lenses/adversarial.md and follow it. Base: <default branch>."
+  "Read <skill dir>/lenses/adversarial.md and follow it. Base: <default branch>." \
+  < /dev/null > <tmp>/codex-<slug>.log 2>&1
+echo "codex exit=$? (124 = timed out)"
 git worktree remove --force <tmp>/challenge-<slug>
 ```
+
+Keep `< /dev/null`. Off a terminal, `codex exec` waits for extra prompt text on stdin, and a background
+shell never closes it, so the run hangs with no output. Keep the log too, and never send Codex's output to
+`/dev/null`. If the run times out or `adversarial.md` is missing, read the log and say so in `review.md`;
+don't wait on it silently.
 
 Alongside them, one small fresh agent rates **door** (one-way / two-way) and **blast radius**
 from the diff alone. It never sees triage's call; you compare afterwards.
