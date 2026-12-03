@@ -123,6 +123,14 @@ layer of indirection").
     - Alchemy's real-cloud deploy → assert → destroy tests count as the real-adapter run of the
       contract suite (decision 13); fakes stay for unit tests. Tests stay on vitest +
       `@effect/vitest`, not the Bun-only `alchemy-test`.
+    - Learned from the Proxmox prototype (2026-12-03, `~/.medrengard/work/homelab/proxmox-alchemy/prototype.html`):
+      - Effect, Alchemy and any `@distilled.cloud/*` SDK are pinned and upgraded as one set; their
+        Effect peer ranges already clashed once (fixed with a pnpm peer override).
+      - Every provider we write checks in `diff` that the resource still exists; Alchemy doesn't
+        re-read deployed resources on deploy, so an out-of-band delete otherwise looks like "no
+        change".
+      - `alchemy/Output` is the one allowed deep import (to combine Outputs without `as any`);
+        other internal Alchemy imports are banned, as they break silently on beta upgrades.
 
 ## Built into the medrengard skills already
 
