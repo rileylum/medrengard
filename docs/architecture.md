@@ -35,7 +35,8 @@ layer of indirection").
    imports its persistence code; no cross-module joins or transactions.
 5. **Contracts:** per-module types by default; a `protocol/` module of Schemas only (imports
    nothing) for process and wire boundaries.
-6. **Process boundaries at the top:** `apps/server` (or Electron main) and `apps/ui`, each with
+6. **Process boundaries at the top:** `apps/server` and `apps/ui` (no Electron in the standard;
+   a project may choose it, user's call 2026-12-03), each with
    its own features, `platform/` and `acl/`; shared `protocol/`.
 7. **Cross-cutting:** one `platform/` module of Effect services (logger, config, clock, process
    spawner, Pty, HTTP client); only it touches `console`, `process.env`, `Date.now`,
@@ -50,8 +51,10 @@ layer of indirection").
    generators. v3 APIs and old `@effect/*` packages lint-banned. Effect diagnostics in CI
    (`@effect/tsgo` or the language-service CLI). AGENTS.md points at Effect's `LLMS.md` and one
    example module.
-10. **UI: Effect UI now** (user's call, knowing it's a preview, not on npm, pinned to a snapshot,
-    expect breaking changes). Features own their UI; `shared/ui` is a kit that imports no feature.
+10. **UI: Effect UI now** (user's call, knowing it's experimental and breaking changes are
+    expected). Since effect 4.2.0 (2026-12-02) it ships inside the `effect` package as `effect/ui`,
+    so it's pinned with Effect itself (updated 2026-12-04; it was a separate preview, not on npm).
+    Features own their UI; `shared/ui` is a kit that imports no feature.
     The old medrengard-web React UI is a visual reference only.
 11. **TypeScript only for now;** Python/Go mirrors written when first needed.
 
