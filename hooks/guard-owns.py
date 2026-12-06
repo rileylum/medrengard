@@ -8,8 +8,10 @@ no braces. A leading ./, a trailing / or [^ is refused (the standard's guard rea
 The stuck file (default stuck.md) is named in every block message. The root defaults to the
 payload's cwd; the launcher passes the git top level so a `cd` in the session can't shift the globs.
 Edits under $MEDRENGARD_HOME (default ~/.medrengard: design.html ticks, rulings, stuck files)
-are allowed, except the owns file itself and <name>.settings.json beside it. Any unexpected error
-blocks. Bash can still write files; the review council's gate-integrity lens covers that.
+are allowed, except the guard files in the owns file's folder: every *.owns and *.settings.json
+there, so no slice can widen its own or a sibling's Owns. Any unexpected error blocks. Bash can
+still write files: the guard keeps honest children on their slice, and deliberate tampering through
+Bash is out of scope (the review council's gate-integrity lens looks for it).
 """
 import json, os, sys
 from pathlib import PurePosixPath
@@ -54,9 +56,9 @@ def main():
     full = os.path.realpath(os.path.join(root, os.path.expanduser(path)))
 
     owns_real = os.path.realpath(owns_file)
-    base = owns_real[:-len(".owns")] if owns_real.endswith(".owns") else owns_real
-    if full in (owns_real, base + ".settings.json"):
-        block(f"Blocked: {full} is this slice's own guard file; a slice can't change what it owns or how it's guarded. "
+    if os.path.dirname(full) == os.path.dirname(owns_real) and (
+            full == owns_real or full.endswith((".owns", ".settings.json"))):
+        block(f"Blocked: {full} is a slice guard file; a slice can't change what any slice owns or how it's guarded. "
               f"{DESIGN_CHANGE}")
 
     home = os.path.realpath(os.path.expanduser(os.environ.get("MEDRENGARD_HOME") or "~/.medrengard"))
@@ -68,9 +70,9 @@ def main():
         block(f"Blocked: {full} is outside this checkout ({root}) and not under {home}. {DESIGN_CHANGE}")
 
     try:
-        with open(owns_file) as f:
+        with open(owns_file, encoding="utf-8") as f:
             globs = [s for s in (line.strip() for line in f) if s and not s.startswith("#")]
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         block(f"Blocked: the hook couldn't read the Owns list ({e}); stop and write {stuck}.")
 
     for g in globs:

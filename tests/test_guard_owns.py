@@ -126,6 +126,26 @@ class GuardOwnsTest(unittest.TestCase):
                 self.assertIn(repr(line), r.stderr)
                 self.assertIn(STUCK, r.stderr)
 
+    # Review round 2 (design §7c)
+
+    def test_sibling_guard_files_are_blocked(self):
+        env = self.own_files_env()
+        for name in ("slice-2.owns", "slice-2.settings.json", "fix-1.owns", "fix-1.settings.json"):
+            with self.subTest(name=name):
+                r = self.edit(str(self.tmp / name), env=env)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(STUCK, r.stderr)
+        for name in ("stuck-slice-1.md", "design.html", "sub/slice-2.owns"):
+            with self.subTest(name=name):
+                self.assertEqual(self.edit(str(self.tmp / name), env=env).returncode, 0)
+
+    def test_non_utf8_owns_file_blocks(self):
+        self.owns.write_bytes(b"src/*.py\n\xff\xfe\n")
+        r = self.edit("src/a.py")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("couldn't read the Owns list", r.stderr)
+        self.assertIn(STUCK, r.stderr)
+
     def test_rejected_glob_still_lets_the_stuck_file_be_written(self):
         self.owns.write_text("./src/a.py\n")
         home = self.tmp / "mhome"
