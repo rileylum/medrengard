@@ -69,6 +69,8 @@ Per slice:
 - **Change outline:** contracts and data shapes.
 - **Owns:** the files (globs) only this slice may create or edit, tests included; and
   **Reads:** files it depends on but must not change. Two slices never own the same file.
+  Globs are relative to the repo root; * stays inside one folder, ** crosses folders (e.g.
+  src/**/*.ts); no braces, list each pattern on its own line.
 - **Test seams:** the interface each test crosses, the effects injected (clock, filesystem,
   processes, network), what it asserts, and the one command that runs it. Expected values come
   from this design or worked examples, never recomputed from the code.
