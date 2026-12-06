@@ -6,12 +6,18 @@ Usage: python3 slice-launch.py --cwd <repo or worktree> --item <item folder> --n
 Reads <item>/<name>.owns (written by the lead). Prints one JSON object (guard, tab_args, agent_args,
 before, stuck, note) and exits 0. In python mode it also writes <item>/<name>.settings.json.
 
+tab_args_sh and agent_args_sh are the same lists shell-quoted (shlex.join); before_sh quotes each
+command as one word, for sh -c.
+
 The guard is "standard" when <root>/.copier-answers.yml exists, the root's package.json lists
-@standard/rules in devDependencies, and the harness's hook file calls the guard (for codex: in the
-root and the main checkout, and $CODEX_HOME/config.toml trusts the main checkout). Otherwise it is
-"python" for claude and "none" for codex. Bad input exits 2 with a message on stderr.
+@standard/rules in devDependencies, and the harness's hook file is wired to the guard (for codex: in
+the root and the main checkout, and $CODEX_HOME/config.toml trusts the main checkout). "Wired" is
+parsed: a PreToolUse entry whose matcher covers Edit and Write (codex: apply_patch) and a Stop entry,
+each with a command calling the guard, and for claude no disableAllHooks in .claude/settings.json or
+settings.local.json. An unwired hook file gives "python" for claude and "none" for codex; a wired one
+with another failed condition exits 2 ("fix the project: ..."), as does any other bad input.
 """
-import argparse, json, os, shlex, subprocess, sys, tomllib
+import argparse, json, os, re, shlex, subprocess, sys, tomllib
 
 MARKER = "@standard/rules/dist/guard/main.js"
 GUARD_FILE = os.path.join("node_modules", "@standard", "rules", "dist", "guard", "main.js")
@@ -45,20 +51,72 @@ def lists_rules(root):
     return isinstance(deps, dict) and "@standard/rules" in deps
 
 
-def calls_guard(path):
+def read_json(path):
     text = read_text(path)
-    return text is not None and MARKER in text
+    try:
+        return json.loads(text) if text is not None else None
+    except ValueError:
+        return None
 
 
-def project_reason(root, hook_files):
-    """Why root isn't a wired standard project for these hook files, or None when it is."""
+def covers(matcher, tool):
+    if matcher in (None, "", "*"):
+        return True
+    if not isinstance(matcher, str):
+        return False
+    try:
+        return re.fullmatch(matcher, tool) is not None
+    except re.error:
+        return False
+
+
+def calls_guard_entry(entry):
+    hooks = entry.get("hooks") if isinstance(entry, dict) else None
+    return isinstance(hooks, list) and any(
+        isinstance(h, dict) and isinstance(h.get("command"), str) and MARKER in h["command"] for h in hooks)
+
+
+def wired_reason(path, tools):
+    """Why the hook file at path doesn't run the guard on edits of tools and on Stop, or None."""
+    doc = read_json(path)
+    hooks = doc.get("hooks") if isinstance(doc, dict) else None
+    if not isinstance(hooks, dict):
+        return f"{path} doesn't call the guard"
+    pre = hooks.get("PreToolUse") if isinstance(hooks.get("PreToolUse"), list) else []
+    if not any(calls_guard_entry(e) and all(covers(e.get("matcher"), t) for t in tools) for e in pre):
+        return f"{path} doesn't call the guard on {' and '.join(tools)}"
+    stop = hooks.get("Stop") if isinstance(hooks.get("Stop"), list) else []
+    if not any(calls_guard_entry(e) for e in stop):
+        return f"{path} doesn't call the guard on Stop"
+    return None
+
+
+def disabled_reason(root):
+    for name in ("settings.json", "settings.local.json"):
+        path = os.path.join(root, ".claude", name)
+        doc = read_json(path)
+        if isinstance(doc, dict) and doc.get("disableAllHooks") is True:
+            return f"{path} sets disableAllHooks"
+    return None
+
+
+def project_reason(root):
+    """Why root isn't a standard project apart from its hook wiring, or None when it is."""
     if not os.path.isfile(os.path.join(root, ".copier-answers.yml")):
         return "no .copier-answers.yml"
     if not lists_rules(root):
         return "package.json doesn't list @standard/rules in devDependencies"
-    for path in hook_files:
-        if not calls_guard(path):
-            return f"{path} doesn't call the guard"
+    return None
+
+
+def bad_glob(g):
+    """Owns forms the two guards read differently (design §7b); same rule as guard-owns.py."""
+    if g.startswith("./"):
+        return "drop the leading ./"
+    if g.endswith("/"):
+        return "drop the trailing / (use dir/** for a folder)"
+    if "[^" in g:
+        return "use [!…] instead of [^…]"
     return None
 
 
@@ -102,6 +160,10 @@ def main():
     owns = os.path.join(item, f"{a.name}.owns")
     if not os.path.isfile(owns):
         fail(f"no Owns file {owns}: write the slice's Owns globs there first")
+    with open(owns) as f:
+        for line in (s.strip() for s in f):
+            if line and not line.startswith("#") and bad_glob(line):
+                fail(f"the Owns line {line!r} in {owns} isn't in the shared glob language: {bad_glob(line)}")
 
     cwd = os.path.realpath(a.cwd)
     root = git(cwd, "rev-parse", "--show-toplevel") if os.path.isdir(cwd) else None
@@ -113,20 +175,28 @@ def main():
 
     stuck = os.path.join(item, f"stuck-{a.name}.md")
     if a.kind == "claude":
-        reason = project_reason(root, [os.path.join(root, ".claude", "settings.json")])
+        wiring = (wired_reason(os.path.join(root, ".claude", "settings.json"), ["Edit", "Write"])
+                  or disabled_reason(root))
     else:
-        hook_files = [os.path.join(root, ".codex", "hooks.json")]
-        if main_checkout != root:
-            hook_files.append(os.path.join(main_checkout, ".codex", "hooks.json"))
-        reason = project_reason(root, hook_files)
-        if reason == "no .copier-answers.yml":
+        checkouts = [root] + ([main_checkout] if main_checkout != root else [])
+        wiring = next(filter(None, (wired_reason(os.path.join(c, ".codex", "hooks.json"), ["apply_patch"])
+                                    for c in checkouts)), None)
+    project = project_reason(root)
+    if wiring is None:
+        # The project's own hooks will run whatever we do: never fall back to a second guard beside them.
+        problem = project or (codex_trust_reason(main_checkout) if a.kind == "codex" else None)
+        if problem:
+            fail(f"fix the project: {root} runs the guard from its {a.kind} hooks, but {problem}")
+        reason = None
+    else:
+        reason = project or wiring
+        if a.kind == "codex" and reason == "no .copier-answers.yml":
             reason = "not a standard project (no .copier-answers.yml)"
-        reason = reason or codex_trust_reason(main_checkout)
 
     out = {"guard": None, "tab_args": [], "agent_args": [], "before": [], "stuck": stuck, "note": ""}
     if reason is None:
         if not os.path.isfile(os.path.join(root, "pnpm-lock.yaml")):
-            fail(f"run pnpm install in {root} and commit pnpm-lock.yaml")
+            fail(f"fix the project: run pnpm install in {root} and commit pnpm-lock.yaml")
         out["guard"] = "standard"
         out["tab_args"] = ["--env", f"STANDARD_OWNS={owns}", "--env", f"STANDARD_CHECK={a.check}",
                            "--env", f"STANDARD_STUCK={stuck}", "--env", "STANDARD_STOP_ROUNDS="]
@@ -139,11 +209,12 @@ def main():
         settings = os.path.join(item, f"{a.name}.settings.json")
         hooks = os.path.join(MEDRENGARD, "hooks")
         q = shlex.quote
+        env = f"MEDRENGARD_HOME={q(home)}"
         doc = {"hooks": {
             "PreToolUse": [{"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command",
-                "command": f"python3 {q(os.path.join(hooks, 'guard-owns.py'))} {q(owns)} {q(stuck)}"}]}],
+                "command": f"{env} python3 {q(os.path.join(hooks, 'guard-owns.py'))} {q(owns)} {q(stuck)} {q(root)}"}]}],
             "Stop": [{"hooks": [{"type": "command",
-                "command": f"python3 {q(os.path.join(hooks, 'check-on-stop.py'))} {q(a.check)} {q(stuck)}"}]}]}}
+                "command": f"{env} python3 {q(os.path.join(hooks, 'check-on-stop.py'))} {q(a.check)} {q(stuck)}"}]}]}}
         with open(settings, "w") as f:
             json.dump(doc, f, indent=2)
             f.write("\n")
@@ -154,6 +225,9 @@ def main():
         out["guard"] = "none"
         out["note"] = f"unguarded codex: {reason}; the gate-integrity lens is the only guard"
 
+    out["tab_args_sh"] = shlex.join(out["tab_args"])
+    out["agent_args_sh"] = shlex.join(out["agent_args"])
+    out["before_sh"] = [shlex.quote(c) for c in out["before"]]
     json.dump(out, sys.stdout)
     sys.stdout.write("\n")
 

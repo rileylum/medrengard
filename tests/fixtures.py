@@ -16,9 +16,15 @@ def git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True)
 
 
-def hook_file(wired):
-    cmd = f'node "$CLAUDE_PROJECT_DIR/node_modules/{MARKER}" claude pre-edit' if wired else "true"
-    return json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": cmd}]}]}})
+def hook_file(wired, kind="claude"):
+    """A hook file shaped like the template's (PreToolUse on edits plus Stop), or an unwired one."""
+    if not wired:
+        return json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]}})
+    cmd = f'node "$CLAUDE_PROJECT_DIR/node_modules/{MARKER}" {kind}'
+    matcher = "Edit|Write|NotebookEdit" if kind == "claude" else "apply_patch"
+    return json.dumps({"hooks": {
+        "PreToolUse": [{"matcher": matcher, "hooks": [{"type": "command", "command": f"{cmd} pre-edit"}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": f"{cmd} stop"}]}]}})
 
 
 def make_repo(path, *, copier=True, rules="git+file:///standard#v0.3.2&path:packages/rules",
@@ -28,7 +34,7 @@ def make_repo(path, *, copier=True, rules="git+file:///standard#v0.3.2&path:pack
     path.mkdir(parents=True)
     git(path, "init", "-q", "-b", "main")
     files = {".gitignore": "node_modules/\n", "README.md": "fixture\n",
-             ".claude/settings.json": hook_file(claude), ".codex/hooks.json": hook_file(codex)}
+             ".claude/settings.json": hook_file(claude), ".codex/hooks.json": hook_file(codex, "codex")}
     if copier:
         files[".copier-answers.yml"] = "_commit: v0.3.2\n"
     files["package.json"] = json.dumps({"devDependencies": {"@standard/rules": rules} if rules else {}})
@@ -61,7 +67,7 @@ def set_hooks(repo, *, claude=None, codex=None):
     if claude is not None:
         (Path(repo) / ".claude" / "settings.json").write_text(hook_file(claude))
     if codex is not None:
-        (Path(repo) / ".codex" / "hooks.json").write_text(hook_file(codex))
+        (Path(repo) / ".codex" / "hooks.json").write_text(hook_file(codex, "codex"))
 
 
 def codex_config(codex_home, *, trusted=(), text=None):
