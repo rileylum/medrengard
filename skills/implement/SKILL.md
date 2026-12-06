@@ -51,15 +51,21 @@ python3 ~/dev/medrengard/hooks/slice-launch.py --cwd <repo or worktree> --item <
   --name slice-N --kind <claude | codex> --check '<slice check command>'
 ```
 
-It prints one JSON object: `guard`, `tab_args`, `agent_args`, `before`, `stuck` and `note`. Exit 2
-means bad input (no git root, no owns file, an item folder outside `~/.medrengard`, a standard
-project without a committed `pnpm-lock.yaml`); its stderr says what to fix. Then start the child in
-herdr (use the `herdr` skill; it checks `HERDR_ENV` and the CLI is the authority on syntax):
+It prints one JSON object: `guard`, `tab_args`, `agent_args`, `before`, `stuck` and `note`, plus
+the same arguments ready for a shell line: `tab_args_sh`, `agent_args_sh` (already quoted; paste
+them as they are) and `before_sh` (each command quoted as one word, for `sh -c`). Never build
+those lines from the bare lists or quote the check command yourself: it holds spaces, `&&` and
+quotes. Exit 2 means bad input (no git root, no owns file, an Owns line with a leading `./`, a
+trailing `/` or `[^`, an item folder outside `~/.medrengard`) or a project that runs the guard
+but isn't fully a standard project ("fix the project: …", such as a missing committed
+`pnpm-lock.yaml` or an untrusted Codex checkout); its stderr says what to fix. Then start the
+child in herdr (use the `herdr` skill; it checks `HERDR_ENV` and the CLI is the authority on
+syntax):
 
 ```sh
-# run each command in .before inside <repo or worktree>; a failure is a preflight stop
-herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd <repo or worktree> --label <slug>-s<N> <.tab_args…>
-herdr agent start <slug>-s<N> --kind <claude | codex> --pane <root pane id> -- <.agent_args…>
+# run each entry of .before_sh inside <repo or worktree> as: sh -c <entry>; a failure is a preflight stop
+herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd <repo or worktree> --label <slug>-s<N> <.tab_args_sh>
+herdr agent start <slug>-s<N> --kind <claude | codex> --pane <root pane id> -- <.agent_args_sh>
 herdr agent prompt <slug>-s<N> '/implement <item folder> slice N'
 herdr agent wait <slug>-s<N>        # run in the background; check the slice's outline tick after
 ```
@@ -68,8 +74,8 @@ Tabs open without focus by default; leave the user's focus alone and tell them t
 Copy `.note` into your report.
 
 The launcher picks one of three guards:
-- **standard**: a project generated from the standard whose own hook files call
-  `@standard/rules`' guard. No extra settings; the tab carries `STANDARD_OWNS`, `STANDARD_CHECK`
+- **standard**: a project generated from the standard whose own hook files are wired to
+  `@standard/rules`' guard (PreToolUse on edits and Stop, no `disableAllHooks`). No extra settings; the tab carries `STANDARD_OWNS`, `STANDARD_CHECK`
   and `STANDARD_STUCK`, and the project's hooks enforce them. Edits outside Owns are blocked
   (besides new tests and ADRs, which the guard allows); when anything changed, Stop runs the check
   and sends a failing stop back up to 3 times, then writes the stuck file itself.
@@ -82,9 +88,21 @@ The launcher picks one of three guards:
   Otherwise it runs unguarded: say so in the report, and the review council's gate-integrity lens
   is the only guard.
 
-Either way, tests, lint and boundary config are outside the slice's files unless the design gave
-them to this slice. Owns globs are relative to the repo root: `*` stays inside one folder, `**`
-crosses folders, no braces.
+Tests, lint and boundary config are outside the slice's files unless the design gave them to this
+slice. Under the python guard, a new test outside Owns is blocked like any other file. Under the
+standard guard, new tests and ADRs may be created outside Owns, so review them. Owns globs are
+relative to the repo root: `*` stays inside one folder, `**` crosses folders; no braces, no leading
+`./`, no trailing `/`, and `[!…]` rather than `[^…]`.
+
+The standard guard allows edits outside the checkout (the python guard blocks them, except under
+`~/.medrengard`). For a Claude child, Claude Code's own permission check still asks before it
+writes outside its working folders, unless the child runs in a bypass mode. The python guard also
+blocks the slice's own `<name>.owns` and `<name>.settings.json`; the rest of the item folder,
+`design.html` included, stays editable.
+
+You run repo code from the children unguarded: rerunning a child's checks, and `before`'s
+`pnpm install`, which runs the project's lifecycle scripts (a child could have planted one). Look
+at what changed in the stack before you run it.
 
 Model: Opus-class by default, never downgraded to save usage. On a quota limit, hand the slice to
 Codex and say so. The user can override harness or model at any point.
