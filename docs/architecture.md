@@ -138,8 +138,10 @@ layer of indirection").
 ## Built into the medrengard skills already
 
 research standing question; design Owns/Reads, contract slices, seams, deletion and two-adapter
-tests; goldfish Owns-overlap blocker; implement parallel rules, `hooks/guard-owns.py`,
-`hooks/check-on-stop.py`; review-council boundary and erosion checks; review-packet erosion line.
+tests; goldfish Owns-overlap blocker; implement parallel rules and `hooks/slice-launch.py`, which
+guards each slice child with the standard's own guard (`@standard/rules`) in generated projects and
+with `hooks/guard-owns.py` and `hooks/check-on-stop.py` elsewhere; review-council boundary and
+erosion checks; review-packet erosion line.
 No periodic clean-up pass (user's call).
 
 ## Corrections
