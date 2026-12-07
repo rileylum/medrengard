@@ -29,6 +29,9 @@ Before any code, check and list:
 - Slices that touch the same file or interface agree with each other.
 - The current branch is not `main`/`master`, and the tree is clean.
 - Every slice has an Owns list, and no two slices own the same file.
+- The launcher (below) exits 0 for the first slice, and each command in its `before` runs cleanly
+  in the child's folder. A non-zero exit or a failed `before` is a preflight stop: never resolve
+  dependency versions yourself.
 
 Anything wrong: write `stuck.md` (below) and stop. Nothing is built.
 
@@ -36,40 +39,98 @@ Anything wrong: write `stuck.md` (below) and stop. Nothing is built.
 
 For each slice, in order, start a **fresh visible child session** in the item's repo: a herdr
 tab today, the app later (the user can look in or step in). Fallback when neither is available:
-a fresh sub-agent. Prompt it with `/implement <item folder> slice N` and nothing else; it reads
-the documents itself.
+a fresh sub-agent. Never use it for a child the launcher puts under the standard guard, because a
+sub-agent doesn't get the tab's `STANDARD_*` env and the project's guard wouldn't know the slice;
+stop instead. Prompt the child with `/implement <item folder> slice N` and nothing else; it reads the
+documents itself. Children never run in a bypass permission mode (no `--dangerously-skip-permissions`
+or `bypassPermissions` for Claude, no `--dangerously-bypass-approvals-and-sandbox` for Codex).
 
-**Guard the slice mechanically, not in prose.** Before starting a Claude child, write
-`<item folder>/slice-N.owns` (the slice's Owns globs, one per line) and
-`<item folder>/slice-N.settings.json`, and start the child with `claude --settings <that file>`:
-
-```json
-{"hooks": {
-  "PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command",
-    "command": "python3 ~/dev/medrengard/hooks/guard-owns.py '<item folder>/slice-N.owns'"}]}],
-  "Stop": [{"hooks": [{"type": "command",
-    "command": "python3 ~/dev/medrengard/hooks/check-on-stop.py '<slice check command>'"}]}]}}
-```
-
-Starting the child in herdr (use the `herdr` skill; it checks `HERDR_ENV` and the CLI is the
-authority on syntax):
+**Guard the slice mechanically, not in prose.** Before starting any child, write
+`<item folder>/<name>.owns` (the slice's Owns globs, one per line; `<name>` is `slice-N`, or
+`fix-N` in fix mode), then let the launcher pick the guard and build the herdr arguments:
 
 ```sh
-herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd <repo or worktree> --label <slug>-s<N>
-herdr agent start <slug>-s<N> --kind claude --pane <root pane id> -- --settings <item folder>/slice-N.settings.json
+python3 ~/dev/medrengard/hooks/slice-launch.py --cwd <repo or worktree> --item <item folder> \
+  --name slice-N --kind <claude | codex> --check '<slice check command>'
+```
+
+It prints one JSON object: `guard`, `tab_args`, `agent_args`, `before`, `stuck` and `note`, plus
+the same arguments ready for a shell line: `tab_args_sh`, `agent_args_sh` (already quoted; paste
+them as they are) and `before_sh` (each command quoted as one word, for `sh -c`). Never build
+those lines from the bare lists or quote the check command yourself: it holds spaces, `&&` and
+quotes. Exit 2 means bad input (a Python older than 3.13, no git root, a missing or unreadable
+owns file, an Owns line with a leading `./`, a trailing `/` or `[^`, an item folder outside
+`~/.medrengard`) or a project whose hooks call the guard but that isn't fully wired or fully a
+standard project ("fix the project: …": the guard missing from edits or Stop, `disableAllHooks`,
+Codex hooks that differ between the worktree and the main checkout, a missing committed
+`pnpm-lock.yaml`, an untrusted Codex checkout), or a Codex child in a standard project ("fix the
+setup: …"; use `--kind claude`, see below). Its stderr says what to fix; any exit 2 is a preflight
+stop. Then start the child in herdr (use the `herdr` skill; it checks `HERDR_ENV` and the
+CLI is the authority on syntax):
+
+```sh
+# run each entry of .before_sh inside <repo or worktree> as: sh -c <entry>; a failure is a preflight stop
+herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd <repo or worktree> --label <slug>-s<N> <.tab_args_sh>
+herdr agent start <slug>-s<N> --kind <claude | codex> --pane <root pane id> -- <.agent_args_sh>
 herdr agent prompt <slug>-s<N> '/implement <item folder> slice N'
 herdr agent wait <slug>-s<N>        # run in the background; check the slice's outline tick after
 ```
 
 Tabs open without focus by default; leave the user's focus alone and tell them the tab's label.
+Copy `.note` into your report. A child that stops at startup, before it takes the prompt (Claude's
+folder-trust prompt, Codex's update prompt; herdr reports `agent_not_ready`), is a preflight stop
+that needs the person: don't answer the prompt for them, leave the tab, write `stuck.md` and stop.
 
-The first blocks edits outside the slice's files (tests, lint and boundary config included unless
-the design gave them to this slice); the second won't let the child stop until its check passes,
-once. A Codex child has no hooks: say so in the report, and the review council's gate-integrity
-lens is the only guard.
+The launcher picks one of three guards:
+- **standard**: a Claude child in a project generated from the standard whose own Claude hook
+  files are wired to `@standard/rules`' guard (PreToolUse on edits and Stop, counted across all
+  entries; no `disableAllHooks`). No extra settings; the tab carries
+  `STANDARD_OWNS`, `STANDARD_CHECK` and `STANDARD_STUCK`, and the project's hooks enforce them.
+  Edits outside Owns are blocked (besides new tests and ADRs, which the guard allows); when anything
+  changed, Stop runs the check and sends a failing stop back up to 3 times, then writes the stuck
+  file itself.
+- **python**: a Claude child in a repo where no hook calls the guard (not a standard project, or
+  its hook files don't call the guard). The launcher writes `<name>.settings.json`, which runs
+  medrengard's Python hooks on the launcher's Python, with hooks switched on even if the project
+  sets `disableAllHooks`: edits outside Owns are blocked, and the child can't stop until its check
+  passes, once.
+- **none**: a Codex child in a repo that isn't a standard project, or whose `.codex/hooks.json`
+  doesn't call the guard. It runs unguarded: say so in the report, and the review council's
+  gate-integrity lens is the only guard. A wired standard project that Codex doesn't trust is never
+  "none": the launcher exits 2, a preflight stop, as it does for any Codex child there.
+
+In a standard project, start Claude children only. Codex runs the project's hooks without the tab's
+env, so its guard would act as if a person were at the keyboard: no Owns, the project's default
+check, the stuck file in the repo (Gate 2, 2026-12-07). The launcher refuses a Codex child there
+with exit 2, "fix the setup: …; use `--kind claude`".
+
+Tests, lint and boundary config are outside the slice's files unless the design gave them to this
+slice. Under the python guard, a new test outside Owns is blocked like any other file. Under the
+standard guard, new tests and ADRs may be created outside Owns, so review them. Owns globs are
+relative to the repo root: `*` stays inside one folder, `**` crosses folders; no braces, no leading
+`./`, no trailing `/`, and `[!…]` rather than `[^…]`.
+
+The standard guard allows edits outside the checkout (the python guard blocks them, except under
+`~/.medrengard`). For a Claude child, Claude Code's own permission check still asks before it
+writes outside its working folders, unless the child runs in a bypass mode, which is why children
+never do. The python guard also blocks every `*.owns` and `*.settings.json` in the item folder, so
+no slice can widen its own or a sibling's Owns; the rest of the item folder, `design.html`
+included, stays editable.
+
+The guards keep honest children on their slice. Deliberate tampering through Bash is out of scope,
+as in the standard: neither guard reads Bash writes. Known limits under that line: an earlier child
+can plant files through Bash that change later launches (fake hook wiring, a stubbed guard in
+`node_modules`, which git ignores), and a standard-guard child can edit medrengard's own launcher,
+hooks and skills, which you then run.
+
+You run code from the children unguarded: rerunning a child's checks, `before`'s `pnpm install`,
+which runs the project's lifecycle scripts (a child could have planted one), and the launcher
+itself. Look at what changed in the stack, and at `git -C ~/dev/medrengard status`, before you run
+it.
 
 Model: Opus-class by default, never downgraded to save usage. On a quota limit, hand the slice to
-Codex and say so. The user can override harness or model at any point.
+Codex and say so; in a standard project, where the launcher refuses Codex, a quota limit is a stop:
+write `stuck.md` and hold for the user. The user can override harness or model at any point.
 
 **Serial by default.** Run slices in parallel only when the design marks them independent, their
 Owns lists don't overlap, and any shared contract they use was built in an earlier slice: at most
@@ -83,7 +144,7 @@ depends on one, in which case stop and ask.
 ### 4. Finish
 
 When every slice is ✅ or a child has stopped, report: slices done, branch and head SHA per slice,
-manual checks waiting, rulings made, and `stuck.md` if any. Don't open PRs and don't start review.
+manual checks waiting, rulings made, each child's guard note, and any `stuck*.md`. Don't open PRs and don't start review.
 
 ## Slice
 
@@ -94,9 +155,9 @@ manual checks waiting, rulings made, and `stuck.md` if any. Don't open PRs and d
 3. Build the slice's change outline, including the tests at its **test seams**. Expected values
    come from the design, never recomputed from the code. Never edit a test to make the code pass.
    Edit only the files in the slice's Owns list; needing another file is a design change: stop and
-   write `stuck.md`.
+   write `stuck-slice-N.md`.
 4. **The contract** is the design's behaviours, interfaces, *Resolved* decisions and test seams.
-   If the code makes any of it impossible or wrong, stop and write `stuck.md`. Stopping to report
+   If the code makes any of it impossible or wrong, stop and write `stuck-slice-N.md`. Stopping to report
    is a successful outcome; quietly working around the design is not.
 5. **Everything else is yours to decide.** Record each non-obvious call in `design.html`'s
    *Rulings* list (create it after *Outline* if missing):
@@ -112,13 +173,18 @@ manual checks waiting, rulings made, and `stuck.md` if any. Don't open PRs and d
 
 Input: the review's confirmed findings. One fresh child per round, given the item folder and the
 review file; it fixes on the affected slice branches, reruns their checks, commits on top, and
-rebases the stack. Guard it the same way, with the affected slices' Owns lists combined. Round 2 runs on a stronger model or higher effort. **At most 2 rounds.** Whatever
-is left goes into `stuck.md` for the user.
+rebases the stack. Guard it the same way: write the affected slices' Owns lists combined to
+`<item folder>/fix-N.owns` and call the launcher with `--name fix-N`. The child writes
+`stuck-fix-N.md` if it stops. Round 2 runs on a stronger model or higher effort. **At most 2
+rounds.** Whatever is left goes into `stuck.md` for the user.
 
 ## `stuck.md`
 
-Written in the item folder; one open at a time. Then stop and hold for the user; keep the branches
-and worktrees.
+Written in the item folder. The lead's own stops (preflight, finish, after fix rounds) write
+`stuck.md`; each child writes `stuck-<name>.md` (`stuck-slice-N.md`, `stuck-fix-N.md`), the path
+the launcher returns as `stuck`, so parallel children never share one. The standard guard may write
+that file itself after its last Stop round. Then stop and hold for the user; keep the branches and
+worktrees. The lead reads `stuck*.md` in the item folder after each child and before finishing.
 
 ```markdown
 # Stuck: <item title>
