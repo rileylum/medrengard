@@ -39,8 +39,11 @@ Anything wrong: write `stuck.md` (below) and stop. Nothing is built.
 
 For each slice, in order, start a **fresh visible child session** in the item's repo: a herdr
 tab today, the app later (the user can look in or step in). Fallback when neither is available:
-a fresh sub-agent. Prompt it with `/implement <item folder> slice N` and nothing else; it reads
-the documents itself.
+a fresh sub-agent. Never use it for a child the launcher puts under the standard guard, because a
+sub-agent doesn't get the tab's `STANDARD_*` env and the project's guard wouldn't know the slice;
+stop instead. Prompt the child with `/implement <item folder> slice N` and nothing else; it reads the
+documents itself. Children never run in a bypass permission mode (no `--dangerously-skip-permissions`
+or `bypassPermissions` for Claude, no `--dangerously-bypass-approvals-and-sandbox` for Codex).
 
 **Guard the slice mechanically, not in prose.** Before starting any child, write
 `<item folder>/<name>.owns` (the slice's Owns globs, one per line; `<name>` is `slice-N`, or
@@ -55,12 +58,14 @@ It prints one JSON object: `guard`, `tab_args`, `agent_args`, `before`, `stuck` 
 the same arguments ready for a shell line: `tab_args_sh`, `agent_args_sh` (already quoted; paste
 them as they are) and `before_sh` (each command quoted as one word, for `sh -c`). Never build
 those lines from the bare lists or quote the check command yourself: it holds spaces, `&&` and
-quotes. Exit 2 means bad input (no git root, no owns file, an Owns line with a leading `./`, a
-trailing `/` or `[^`, an item folder outside `~/.medrengard`) or a project that runs the guard
-but isn't fully a standard project ("fix the project: …", such as a missing committed
-`pnpm-lock.yaml` or an untrusted Codex checkout); its stderr says what to fix. Then start the
-child in herdr (use the `herdr` skill; it checks `HERDR_ENV` and the CLI is the authority on
-syntax):
+quotes. Exit 2 means bad input (a Python older than 3.13, no git root, a missing or unreadable
+owns file, an Owns line with a leading `./`, a trailing `/` or `[^`, an item folder outside
+`~/.medrengard`) or a project whose hooks call the guard but that isn't fully wired or fully a
+standard project ("fix the project: …": the guard missing from edits or Stop, `disableAllHooks`,
+Codex hooks that differ between the worktree and the main checkout, a missing committed
+`pnpm-lock.yaml`, an untrusted Codex checkout). Its stderr says what to fix; either way it's a
+preflight stop. Then start the child in herdr (use the `herdr` skill; it checks `HERDR_ENV` and the
+CLI is the authority on syntax):
 
 ```sh
 # run each entry of .before_sh inside <repo or worktree> as: sh -c <entry>; a failure is a preflight stop
@@ -75,18 +80,22 @@ Copy `.note` into your report.
 
 The launcher picks one of three guards:
 - **standard**: a project generated from the standard whose own hook files are wired to
-  `@standard/rules`' guard (PreToolUse on edits and Stop, no `disableAllHooks`). No extra settings; the tab carries `STANDARD_OWNS`, `STANDARD_CHECK`
-  and `STANDARD_STUCK`, and the project's hooks enforce them. Edits outside Owns are blocked
-  (besides new tests and ADRs, which the guard allows); when anything changed, Stop runs the check
-  and sends a failing stop back up to 3 times, then writes the stuck file itself.
-- **python**: any other repo, Claude child. The launcher writes `<name>.settings.json`, which runs
-  medrengard's Python hooks: edits outside Owns are blocked, and the child can't stop until its
-  check passes, once.
-- **none**: any other repo, Codex child. A Codex child in a standard project is guarded only when
-  its `.codex/hooks.json` calls the guard and Codex trusts the main checkout; the person must
-  also have trusted the guard's hooks in Codex's `/hooks`, which the launcher can't see, so ask.
-  Otherwise it runs unguarded: say so in the report, and the review council's gate-integrity lens
-  is the only guard.
+  `@standard/rules`' guard (PreToolUse on edits and Stop, counted across all entries; no
+  `disableAllHooks`; for Codex, in the worktree and the main checkout alike, and Codex trusts the
+  main checkout). No extra settings; the tab carries `STANDARD_OWNS`, `STANDARD_CHECK` and
+  `STANDARD_STUCK`, and the project's hooks enforce them. Edits outside Owns are blocked (besides
+  new tests and ADRs, which the guard allows); when anything changed, Stop runs the check and sends
+  a failing stop back up to 3 times, then writes the stuck file itself. A Codex child's hooks run
+  only once the person has trusted them in Codex's `/hooks`, which the launcher can't see, so ask.
+- **python**: a Claude child in a repo where no hook calls the guard (not a standard project, or
+  its hook files don't call the guard). The launcher writes `<name>.settings.json`, which runs
+  medrengard's Python hooks on the launcher's Python, with hooks switched on even if the project
+  sets `disableAllHooks`: edits outside Owns are blocked, and the child can't stop until its check
+  passes, once.
+- **none**: a Codex child in a repo that isn't a standard project, or whose `.codex/hooks.json`
+  doesn't call the guard. It runs unguarded: say so in the report, and the review council's
+  gate-integrity lens is the only guard. A wired standard project that Codex doesn't trust is never
+  "none": the launcher exits 2, a preflight stop.
 
 Tests, lint and boundary config are outside the slice's files unless the design gave them to this
 slice. Under the python guard, a new test outside Owns is blocked like any other file. Under the
@@ -96,13 +105,21 @@ relative to the repo root: `*` stays inside one folder, `**` crosses folders; no
 
 The standard guard allows edits outside the checkout (the python guard blocks them, except under
 `~/.medrengard`). For a Claude child, Claude Code's own permission check still asks before it
-writes outside its working folders, unless the child runs in a bypass mode. The python guard also
-blocks the slice's own `<name>.owns` and `<name>.settings.json`; the rest of the item folder,
-`design.html` included, stays editable.
+writes outside its working folders, unless the child runs in a bypass mode, which is why children
+never do. The python guard also blocks every `*.owns` and `*.settings.json` in the item folder, so
+no slice can widen its own or a sibling's Owns; the rest of the item folder, `design.html`
+included, stays editable.
 
-You run repo code from the children unguarded: rerunning a child's checks, and `before`'s
-`pnpm install`, which runs the project's lifecycle scripts (a child could have planted one). Look
-at what changed in the stack before you run it.
+The guards keep honest children on their slice. Deliberate tampering through Bash is out of scope,
+as in the standard: neither guard reads Bash writes. Known limits under that line: an earlier child
+can plant files through Bash that change later launches (fake hook wiring, a stubbed guard in
+`node_modules`, which git ignores), and a standard-guard child can edit medrengard's own launcher,
+hooks and skills, which you then run.
+
+You run code from the children unguarded: rerunning a child's checks, `before`'s `pnpm install`,
+which runs the project's lifecycle scripts (a child could have planted one), and the launcher
+itself. Look at what changed in the stack, and at `git -C ~/dev/medrengard status`, before you run
+it.
 
 Model: Opus-class by default, never downgraded to save usage. On a quota limit, hand the slice to
 Codex and say so. The user can override harness or model at any point.

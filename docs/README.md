@@ -16,8 +16,8 @@ disagree, these docs win.
 - `../hooks/`: the slice guard used by `implement`. `slice-launch.py` picks it per child: the
   standard's own guard (`@standard/rules`) in generated projects, otherwise the Python hooks
   `guard-owns.py` and `check-on-stop.py`.
-- `../tests/`: `python3 -m unittest discover -s tests -t .`; the real test on a rendered standard
-  project runs with `MEDRENGARD_REAL=1`.
+- `../tests/`: `python3 -m unittest discover -s tests -t .` (Python 3.13 or later, as for the
+  launcher and hooks); the real test on a rendered standard project runs with `MEDRENGARD_REAL=1`.
 
 ## Elsewhere
 

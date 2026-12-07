@@ -142,6 +142,9 @@ tests; goldfish Owns-overlap blocker; implement parallel rules and `hooks/slice-
 guards each slice child with the standard's own guard (`@standard/rules`) in generated projects and
 with `hooks/guard-owns.py` and `hooks/check-on-stop.py` elsewhere; review-council boundary and
 erosion checks; review-packet erosion line.
+The slice guards keep honest children on their slice; deliberate tampering through Bash is out of
+scope, as in the standard (a child can still plant files that change later launches, or edit
+medrengard's own hooks, so children never run in a bypass permission mode).
 No periodic clean-up pass (user's call).
 
 ## Corrections

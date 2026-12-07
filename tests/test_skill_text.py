@@ -1,8 +1,10 @@
-"""The implement skill's text names the launcher and per-name stuck files, not the old inline wiring."""
+"""The implement skill's text names the launcher and per-name stuck files, not the old inline wiring; the
+architecture doc states the same tampering line."""
 import pathlib
 import unittest
 
 SKILL = pathlib.Path(__file__).resolve().parent.parent / "skills" / "implement" / "SKILL.md"
+ARCHITECTURE = pathlib.Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
 
 
 class ImplementSkillText(unittest.TestCase):
@@ -41,6 +43,23 @@ class ImplementSkillText(unittest.TestCase):
 
     def test_documents_lead_running_repo_code(self):
         self.assertIn("lifecycle scripts", self.text)
+
+    # Review round 2 (design §7c)
+
+    def test_untrusted_wired_codex_is_a_stop_not_none(self):
+        self.assertNotIn("Otherwise it runs unguarded", self.text)
+        self.assertIn("A wired standard project that Codex doesn't trust is never", self.text)
+
+    def test_children_never_run_in_a_bypass_mode(self):
+        self.assertIn("Children never run in a bypass permission mode", self.text)
+
+    def test_no_sub_agent_fallback_under_the_standard_guard(self):
+        self.assertIn("Never use it for a child the launcher puts under the standard guard", self.text)
+
+    def test_states_the_tampering_line(self):
+        for text in (self.text, ARCHITECTURE.read_text()):
+            self.assertIn("keep honest children on their slice", text)
+            self.assertIn("tampering through Bash is out of", text)
 
 
 if __name__ == "__main__":
