@@ -4,20 +4,29 @@
 Usage: python3 slice-launch.py --cwd <repo or worktree> --item <item folder> --name <slice-N | fix-N>
                                --kind <claude | codex> --check '<check command>'
 Reads <item>/<name>.owns (written by the lead). Prints one JSON object (guard, tab_args, agent_args,
-before, stuck, note) and exits 0. In python mode it also writes <item>/<name>.settings.json.
+before, stuck, note) and exits 0. In python mode it also writes <item>/<name>.settings.json, whose
+hooks run on this launcher's own Python (3.13 or later; older ones exit 2).
 
 tab_args_sh and agent_args_sh are the same lists shell-quoted (shlex.join); before_sh quotes each
 command as one word, for sh -c.
 
 The guard is "standard" when <root>/.copier-answers.yml exists, the root's package.json lists
-@standard/rules in devDependencies, and the harness's hook file is wired to the guard (for codex: in
-the root and the main checkout, and $CODEX_HOME/config.toml trusts the main checkout). "Wired" is
-parsed: a PreToolUse entry whose matcher covers Edit and Write (codex: apply_patch) and a Stop entry,
-each with a command calling the guard, and for claude no disableAllHooks in .claude/settings.json or
-settings.local.json. An unwired hook file gives "python" for claude and "none" for codex; a wired one
-with another failed condition exits 2 ("fix the project: ..."), as does any other bad input.
+@standard/rules in devDependencies, and the harness's hook files are wired to the guard (for codex: in
+the root and the main checkout alike, and $CODEX_HOME/config.toml trusts the main checkout). "Wired"
+is parsed across every entry: the guard-calling PreToolUse entries together cover Edit and Write
+(codex: apply_patch), a guard-calling Stop entry exists, and for claude neither .claude/settings.json
+nor settings.local.json sets disableAllHooks. Hook files where no hook calls the guard give "python"
+for claude and "none" for codex. Any hook calling the guard with the wiring incomplete, or with
+another failed condition, exits 2 ("fix the project: ..."), as does any other bad input.
 """
-import argparse, json, os, re, shlex, subprocess, sys, tomllib
+import sys
+
+if sys.version_info < (3, 13):
+    print(f"slice-launch: Python {'.'.join(map(str, sys.version_info[:3]))} is too old: the launcher and the "
+          "python hooks need 3.13 or later (PurePath.full_match); run it with a newer python3", file=sys.stderr)
+    sys.exit(2)
+
+import argparse, json, os, re, shlex, subprocess, tomllib
 
 MARKER = "@standard/rules/dist/guard/main.js"
 GUARD_FILE = os.path.join("node_modules", "@standard", "rules", "dist", "guard", "main.js")
@@ -31,7 +40,7 @@ def fail(msg):
 
 def read_text(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return f.read()
     except (OSError, UnicodeDecodeError):
         return None
@@ -44,7 +53,7 @@ def git(cwd, *args):
 
 def lists_rules(root):
     try:
-        with open(os.path.join(root, "package.json")) as f:
+        with open(os.path.join(root, "package.json"), encoding="utf-8") as f:
             deps = json.load(f).get("devDependencies") or {}
     except (OSError, ValueError, AttributeError):
         return False
@@ -76,19 +85,36 @@ def calls_guard_entry(entry):
         isinstance(h, dict) and isinstance(h.get("command"), str) and MARKER in h["command"] for h in hooks)
 
 
-def wired_reason(path, tools):
-    """Why the hook file at path doesn't run the guard on edits of tools and on Stop, or None."""
+def guard_entries(path):
+    """The entries of the hook file at path that call the guard, by event ({} when none do)."""
     doc = read_json(path)
     hooks = doc.get("hooks") if isinstance(doc, dict) else None
     if not isinstance(hooks, dict):
-        return f"{path} doesn't call the guard"
-    pre = hooks.get("PreToolUse") if isinstance(hooks.get("PreToolUse"), list) else []
-    if not any(calls_guard_entry(e) and all(covers(e.get("matcher"), t) for t in tools) for e in pre):
-        return f"{path} doesn't call the guard on {' and '.join(tools)}"
-    stop = hooks.get("Stop") if isinstance(hooks.get("Stop"), list) else []
-    if not any(calls_guard_entry(e) for e in stop):
-        return f"{path} doesn't call the guard on Stop"
-    return None
+        return {}
+    found = {}
+    for event, entries in hooks.items():
+        if isinstance(entries, list):
+            calling = [e for e in entries if calls_guard_entry(e)]
+            if calling:
+                found[event] = calling
+    return found
+
+
+def wiring(paths, tools):
+    """Whether any hook in the files at paths calls the guard, and why their hooks, taken together as
+    the harness merges them, don't run it on edits of tools and on Stop (None when they do)."""
+    found = {p: guard_entries(p) for p in paths}
+    calling = [p for p in paths if found[p]]
+    if not calling:
+        return False, None
+    label = " with ".join(calling)
+    pre = [e for p in calling for e in found[p].get("PreToolUse", [])]
+    missing = [t for t in tools if not any(covers(e.get("matcher"), t) for e in pre)]
+    if missing:
+        return True, f"{label} doesn't call the guard on {' and '.join(missing)}"
+    if not any(found[p].get("Stop") for p in calling):
+        return True, f"{label} doesn't call the guard on Stop"
+    return True, None
 
 
 def disabled_reason(root):
@@ -98,6 +124,28 @@ def disabled_reason(root):
         if isinstance(doc, dict) and doc.get("disableAllHooks") is True:
             return f"{path} sets disableAllHooks"
     return None
+
+
+def claude_wiring(root):
+    """(calls the guard, problem, file named when it doesn't) for a Claude child in root."""
+    settings = os.path.join(root, ".claude", "settings.json")
+    calls, problem = wiring([settings, os.path.join(root, ".claude", "settings.local.json")], ["Edit", "Write"])
+    return calls, problem or (disabled_reason(root) if calls else None), settings
+
+
+def codex_wiring(root, main):
+    """(calls the guard, problem, file named when it doesn't) for a Codex child in root. A linked worktree
+    can take Codex hooks from the main checkout, so both must be wired alike."""
+    checkouts = [root] + ([main] if main != root else [])
+    paths = [os.path.join(c, ".codex", "hooks.json") for c in checkouts]
+    results = [(path, *wiring([path], ["apply_patch"])) for path in paths]
+    calls = any(called for _, called, _ in results)
+    problem = next((why for _, _, why in results if why), None)
+    unwired = [path for path, called, _ in results if not called]
+    if calls and not problem and unwired:
+        problem = (f"{unwired[0]} doesn't call the guard, while the other checkout's does "
+                   "(Codex may load either: wire the worktree and the main checkout alike)")
+    return calls, problem, paths[0]
 
 
 def project_reason(root):
@@ -118,6 +166,17 @@ def bad_glob(g):
     if "[^" in g:
         return "use [!…] instead of [^…]"
     return None
+
+
+def check_owns(owns):
+    try:
+        with open(owns, encoding="utf-8") as f:
+            lines = [s.strip() for s in f]
+    except (OSError, UnicodeDecodeError) as e:
+        fail(f"couldn't read the Owns file {owns} ({e}): write it again as UTF-8 text, one glob per line")
+    for line in lines:
+        if line and not line.startswith("#") and bad_glob(line):
+            fail(f"the Owns line {line!r} in {owns} isn't in the shared glob language: {bad_glob(line)}")
 
 
 def codex_trust_reason(main):
@@ -151,6 +210,8 @@ def main():
         fail(f"bad --name {a.name!r}: use slice-N or fix-N")
     if not a.check.strip():
         fail("--check is empty: give the slice's check command")
+    if not sys.executable:
+        fail("can't tell which Python runs the launcher (sys.executable is empty); the python hooks need it")
 
     home = os.path.realpath(os.path.expanduser(os.environ.get("MEDRENGARD_HOME") or "~/.medrengard"))
     item = os.path.realpath(a.item)
@@ -160,10 +221,7 @@ def main():
     owns = os.path.join(item, f"{a.name}.owns")
     if not os.path.isfile(owns):
         fail(f"no Owns file {owns}: write the slice's Owns globs there first")
-    with open(owns) as f:
-        for line in (s.strip() for s in f):
-            if line and not line.startswith("#") and bad_glob(line):
-                fail(f"the Owns line {line!r} in {owns} isn't in the shared glob language: {bad_glob(line)}")
+    check_owns(owns)
 
     cwd = os.path.realpath(a.cwd)
     root = git(cwd, "rev-parse", "--show-toplevel") if os.path.isdir(cwd) else None
@@ -175,21 +233,18 @@ def main():
 
     stuck = os.path.join(item, f"stuck-{a.name}.md")
     if a.kind == "claude":
-        wiring = (wired_reason(os.path.join(root, ".claude", "settings.json"), ["Edit", "Write"])
-                  or disabled_reason(root))
+        calls, problem, hook_file = claude_wiring(root)
     else:
-        checkouts = [root] + ([main_checkout] if main_checkout != root else [])
-        wiring = next(filter(None, (wired_reason(os.path.join(c, ".codex", "hooks.json"), ["apply_patch"])
-                                    for c in checkouts)), None)
+        calls, problem, hook_file = codex_wiring(root, main_checkout)
     project = project_reason(root)
-    if wiring is None:
+    if calls:
         # The project's own hooks will run whatever we do: never fall back to a second guard beside them.
-        problem = project or (codex_trust_reason(main_checkout) if a.kind == "codex" else None)
+        problem = problem or project or (codex_trust_reason(main_checkout) if a.kind == "codex" else None)
         if problem:
             fail(f"fix the project: {root} runs the guard from its {a.kind} hooks, but {problem}")
         reason = None
     else:
-        reason = project or wiring
+        reason = project or f"{hook_file} doesn't call the guard"
         if a.kind == "codex" and reason == "no .copier-answers.yml":
             reason = "not a standard project (no .copier-answers.yml)"
 
@@ -209,13 +264,16 @@ def main():
         settings = os.path.join(item, f"{a.name}.settings.json")
         hooks = os.path.join(MEDRENGARD, "hooks")
         q = shlex.quote
-        env = f"MEDRENGARD_HOME={q(home)}"
-        doc = {"hooks": {
+        run = f"MEDRENGARD_HOME={q(home)} {q(sys.executable)}"
+        # disableAllHooks: false outranks a project's true (--settings beats project settings), so the
+        # hooks below still run. No project hook calls the guard (that exited above), so no second
+        # guard runs beside them.
+        doc = {"disableAllHooks": False, "hooks": {
             "PreToolUse": [{"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command",
-                "command": f"{env} python3 {q(os.path.join(hooks, 'guard-owns.py'))} {q(owns)} {q(stuck)} {q(root)}"}]}],
+                "command": f"{run} {q(os.path.join(hooks, 'guard-owns.py'))} {q(owns)} {q(stuck)} {q(root)}"}]}],
             "Stop": [{"hooks": [{"type": "command",
-                "command": f"{env} python3 {q(os.path.join(hooks, 'check-on-stop.py'))} {q(a.check)} {q(stuck)}"}]}]}}
-        with open(settings, "w") as f:
+                "command": f"{run} {q(os.path.join(hooks, 'check-on-stop.py'))} {q(a.check)} {q(stuck)} {q(root)}"}]}]}}
+        with open(settings, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2)
             f.write("\n")
         out["guard"] = "python"

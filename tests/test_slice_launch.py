@@ -52,12 +52,12 @@ class SliceLaunchTest(unittest.TestCase):
         self.assertTrue(out["note"].startswith("python hooks: "), out["note"])
         hooks = ROOT.resolve() / "hooks"
         q = shlex.quote
-        env = f"MEDRENGARD_HOME={q(str(self.mhome))}"
-        expected = {"hooks": {
+        run = f"MEDRENGARD_HOME={q(str(self.mhome))} {q(sys.executable)}"  # the launcher's own Python (§7c)
+        expected = {"disableAllHooks": False, "hooks": {
             "PreToolUse": [{"matcher": "Edit|Write|NotebookEdit", "hooks": [{"type": "command",
-                "command": f"{env} python3 {q(str(hooks / 'guard-owns.py'))} {q(self.owns)} {q(self.stuck)} {q(str(root))}"}]}],
+                "command": f"{run} {q(str(hooks / 'guard-owns.py'))} {q(self.owns)} {q(self.stuck)} {q(str(root))}"}]}],
             "Stop": [{"hooks": [{"type": "command",
-                "command": f"{env} python3 {q(str(hooks / 'check-on-stop.py'))} {q(CHECK)} {q(self.stuck)}"}]}]}}
+                "command": f"{run} {q(str(hooks / 'check-on-stop.py'))} {q(CHECK)} {q(self.stuck)} {q(str(root))}"}]}]}}
         self.assertEqual(json.loads(Path(self.settings).read_text()), expected)
         self.assertEqual(out["agent_args_sh"], f"--settings {q(self.settings)}")
 
@@ -125,6 +125,17 @@ class SliceLaunchTest(unittest.TestCase):
         return dict(json.loads(fixtures.hook_file(True)), **extra)
 
     def test_claude_disable_all_hooks_is_python(self):
+        """A project's disableAllHooks can't switch the python hooks off: the settings turn hooks on (§7c)."""
+        for name in ("settings.json", "settings.local.json"):
+            with self.subTest(name=name):
+                repo = fixtures.make_repo(self.tmp / name, claude=False)
+                doc = json.loads(fixtures.hook_file(False)) if name == "settings.json" else {}
+                self.write_claude(repo, dict(doc, disableAllHooks=True), name)
+                out = self.ok(repo)
+                self.assert_python(out, repo)
+                self.assertIs(json.loads(Path(self.settings).read_text())["disableAllHooks"], False)
+
+    def test_claude_wired_with_disable_all_hooks_exits_2(self):
         for name in ("settings.json", "settings.local.json"):
             with self.subTest(name=name):
                 repo = fixtures.make_repo(self.tmp / name)
@@ -132,39 +143,61 @@ class SliceLaunchTest(unittest.TestCase):
                     self.write_claude(repo, self.wired_doc(disableAllHooks=True))
                 else:
                     self.write_claude(repo, {"disableAllHooks": True}, name)
-                out = self.ok(repo)
-                self.assert_python(out, repo)
-                self.assertIn(f"{name} sets disableAllHooks", out["note"])
+                self.assert_error(self.launch(repo), f"fix the project: {repo} runs the guard from its claude hooks, "
+                                  f"but {repo}/.claude/{name} sets disableAllHooks")
+                self.assertFalse(Path(self.settings).exists())
 
-    def test_claude_stop_only_is_python(self):
-        repo = fixtures.make_repo(self.tmp / "p")
+    def assert_incomplete(self, repo, doc, missing):
+        self.write_claude(repo, doc)
+        self.assert_error(self.launch(repo), f"fix the project: {repo} runs the guard from its claude hooks, "
+                          f"but {repo}/.claude/settings.json doesn't call the guard on {missing}")
+        self.assertFalse(Path(self.settings).exists())
+
+    def test_claude_stop_only_exits_2(self):
         doc = self.wired_doc()
         del doc["hooks"]["PreToolUse"]
-        self.write_claude(repo, doc)
-        out = self.ok(repo)
-        self.assert_python(out, repo)
-        self.assertIn("doesn't call the guard on Edit and Write", out["note"])
+        self.assert_incomplete(fixtures.make_repo(self.tmp / "p"), doc, "Edit and Write")
 
-    def test_claude_pre_tool_use_on_bash_only_is_python(self):
-        repo = fixtures.make_repo(self.tmp / "p")
+    def test_claude_pre_tool_use_on_bash_only_exits_2(self):
         doc = self.wired_doc()
         doc["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
-        self.write_claude(repo, doc)
-        self.assert_python(self.ok(repo), repo)
+        self.assert_incomplete(fixtures.make_repo(self.tmp / "p"), doc, "Edit and Write")
 
-    def test_claude_no_stop_is_python(self):
-        repo = fixtures.make_repo(self.tmp / "p")
+    def test_claude_edit_only_matcher_exits_2(self):
+        doc = self.wired_doc()
+        doc["hooks"]["PreToolUse"][0]["matcher"] = "Edit"
+        self.assert_incomplete(fixtures.make_repo(self.tmp / "p"), doc, "Write")
+
+    def test_claude_no_stop_exits_2(self):
         doc = self.wired_doc()
         del doc["hooks"]["Stop"]
+        self.assert_incomplete(fixtures.make_repo(self.tmp / "p"), doc, "Stop")
+
+    def test_claude_split_edit_and_write_registrations_are_standard(self):
+        repo = fixtures.make_repo(self.tmp / "p")
+        doc = self.wired_doc()
+        entry = doc["hooks"]["PreToolUse"][0]
+        doc["hooks"]["PreToolUse"] = [dict(entry, matcher="Edit"), dict(entry, matcher="Write")]
         self.write_claude(repo, doc)
         out = self.ok(repo)
-        self.assert_python(out, repo)
-        self.assertIn("doesn't call the guard on Stop", out["note"])
+        self.assertEqual(out["guard"], "standard")
+        self.assertEqual(out["tab_args"], self.standard_env())
+
+    def test_claude_settings_local_hooks_count_with_settings(self):
+        """Claude Code merges both files' hooks, so the launcher reads them together."""
+        repo = fixtures.make_repo(self.tmp / "p", claude=False)
+        wired = self.wired_doc()
+        self.write_claude(repo, {"hooks": {"Stop": wired["hooks"]["Stop"]}}, "settings.local.json")
+        self.assert_error(self.launch(repo), f"{repo}/.claude/settings.local.json doesn't call the guard on Edit and Write")
+        self.write_claude(repo, {"hooks": {"PreToolUse": wired["hooks"]["PreToolUse"]}})
+        self.assertEqual(self.ok(repo)["guard"], "standard")
 
     def test_claude_marker_in_unused_key_is_python(self):
         repo = fixtures.make_repo(self.tmp / "p")
-        self.write_claude(repo, {"disableAllHooks": True, "env": {"NOTE": fixtures.MARKER}})
-        self.assert_python(self.ok(repo), repo)
+        self.write_claude(repo, {"env": {"NOTE": fixtures.MARKER}})
+        out = self.ok(repo)
+        self.assert_python(out, repo)
+        self.assertIn(f"{repo}/.claude/settings.json doesn't call the guard", out["note"])
 
     def test_claude_empty_and_star_matchers_cover_edits(self):
         for matcher in (None, "", "*"):
@@ -237,15 +270,14 @@ class SliceLaunchTest(unittest.TestCase):
         fixtures.codex_config(self.codex_home, trusted=[repo])
         self.assert_error(self.launch(repo, "codex"), "fix the project: ")
 
-    def test_codex_pre_tool_use_without_apply_patch_is_none(self):
+    def test_codex_pre_tool_use_without_apply_patch_exits_2(self):
         repo = fixtures.make_repo(self.tmp / "p")
         doc = json.loads(fixtures.hook_file(True, "codex"))
         doc["hooks"]["PreToolUse"][0]["matcher"] = "Edit|Write"
         (repo / ".codex" / "hooks.json").write_text(json.dumps(doc))
         fixtures.codex_config(self.codex_home, trusted=[repo])
-        out = self.ok(repo, "codex")
-        self.assert_none(out)
-        self.assertIn("doesn't call the guard on apply_patch", out["note"])
+        self.assert_error(self.launch(repo, "codex"), f"fix the project: {repo} runs the guard from its codex hooks, "
+                          f"but {repo}/.codex/hooks.json doesn't call the guard on apply_patch")
 
     def test_codex_plain_repo_is_none(self):
         repo = self.tmp / "plain"
@@ -256,14 +288,28 @@ class SliceLaunchTest(unittest.TestCase):
         self.assert_none(out)
         self.assertIn("not a standard project", out["note"])
 
-    def test_codex_worktree_wired_but_main_not_is_none(self):
+    def test_codex_worktree_wired_but_main_not_exits_2(self):
         repo = fixtures.make_repo(self.tmp / "p", codex=False)
         wt = fixtures.add_worktree(repo, self.tmp / "wt")
         fixtures.set_hooks(wt, codex=True)
         fixtures.codex_config(self.codex_home, trusted=[repo])
+        self.assert_error(self.launch(wt, "codex"), f"fix the project: {wt} runs the guard from its codex hooks, "
+                          f"but {repo}/.codex/hooks.json doesn't call the guard")
+
+    def test_codex_main_wired_but_worktree_not_exits_2(self):
+        repo = fixtures.make_repo(self.tmp / "p")
+        wt = fixtures.add_worktree(repo, self.tmp / "wt")
+        fixtures.set_hooks(wt, codex=False)
+        fixtures.codex_config(self.codex_home, trusted=[repo])
+        self.assert_error(self.launch(wt, "codex"), f"but {wt}/.codex/hooks.json doesn't call the guard")
+
+    def test_codex_worktree_with_neither_wired_is_none(self):
+        repo = fixtures.make_repo(self.tmp / "p", codex=False)
+        wt = fixtures.add_worktree(repo, self.tmp / "wt")
+        fixtures.codex_config(self.codex_home, trusted=[repo])
         out = self.ok(wt, "codex")
         self.assert_none(out)
-        self.assertIn(f"{repo}/.codex/hooks.json doesn't call the guard", out["note"])
+        self.assertIn(f"{wt}/.codex/hooks.json doesn't call the guard", out["note"])
 
     def test_codex_unparseable_config_exits_2(self):
         repo = fixtures.make_repo(self.tmp / "p")
@@ -299,6 +345,28 @@ class SliceLaunchTest(unittest.TestCase):
         repo = fixtures.make_repo(self.tmp / "p")
         self.assert_error(self.launch(repo, kind="gemini"), "unknown --kind 'gemini'")
 
+    def test_unreadable_owns_exits_2(self):
+        repo = fixtures.make_repo(self.tmp / "p")
+        Path(self.owns).write_bytes(b"src/*.py\n\xff\xfe\n")
+        self.assert_error(self.launch(repo), f"couldn't read the Owns file {self.owns}")
+        if os.geteuid() != 0:  # root reads a mode-000 file anyway
+            Path(self.owns).write_text("src/*.py\n")
+            os.chmod(self.owns, 0)
+            self.addCleanup(os.chmod, self.owns, 0o644)
+            self.assert_error(self.launch(repo), f"couldn't read the Owns file {self.owns}")
+
+    def test_python_older_than_3_13_exits_2(self):
+        repo = fixtures.make_repo(self.tmp / "p")
+        for version in ((3, 12, 9, "final", 0), (3, 10, 0, "final", 0)):
+            with self.subTest(version=version):
+                code = (f"import runpy, sys; sys.version_info = {version!r}; sys.argv = [{str(LAUNCHER)!r}] + sys.argv[1:]; "
+                        f"runpy.run_path({str(LAUNCHER)!r}, run_name='__main__')")
+                args = [sys.executable, "-c", code, "--cwd", str(repo), "--item", str(self.item), "--name", NAME,
+                        "--kind", "claude", "--check", CHECK]
+                r = subprocess.run(args, capture_output=True, text=True, env=self.env)
+                self.assert_error(r, "3.13 or later")
+                self.assertFalse(Path(self.settings).exists())
+
     def test_rejected_owns_forms_exit_2(self):
         repo = fixtures.make_repo(self.tmp / "p")
         for line in ("./src/a.py", "src/", "src/[^b].py"):
@@ -327,6 +395,17 @@ class SliceLaunchTest(unittest.TestCase):
         payload["tool_input"]["file_path"] = str(repo / "README.md")
         r = subprocess.run(["sh", "-c", cmd], input=json.dumps(payload), capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 2)
+
+    def test_python_stop_hook_runs_the_check_at_the_root(self):
+        """After a `cd` into a subfolder, the generated Stop command still runs the check at the root (§7c)."""
+        repo = fixtures.make_repo(self.tmp / "p", claude=False)
+        sub = repo / "packages" / "x"
+        sub.mkdir(parents=True)
+        self.assertEqual(self.launch(repo, check="test -f README.md").returncode, 0)
+        cmd = json.loads(Path(self.settings).read_text())["hooks"]["Stop"][0]["hooks"][0]["command"]
+        payload = json.dumps({"cwd": str(sub), "stop_hook_active": False})
+        r = subprocess.run(["sh", "-c", cmd], input=payload, capture_output=True, text=True, cwd=sub, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_relative_paths_are_resolved(self):
         repo = fixtures.make_repo(self.tmp / "p")
