@@ -9,6 +9,8 @@ LAUNCHER = ROOT / "hooks" / "slice-launch.py"
 NAME = "slice-2"
 CHECK = "python3 -m unittest discover -s tests -t ."
 FROZEN = ["pnpm install --frozen-lockfile"]
+CODEX_SETUP = ("fix the setup: Codex children don't receive the slice's STANDARD_* settings yet "
+               "(their hooks run without the tab's env); use --kind claude")
 
 
 class SliceLaunchTest(unittest.TestCase):
@@ -227,24 +229,31 @@ class SliceLaunchTest(unittest.TestCase):
 
     # codex
 
-    def test_codex_wired_and_trusted(self):
+    def assert_codex_setup_stop(self, cwd):
+        """Gate 2 (design §7d): a Codex child's hooks don't get the tab's env, so a standard project
+        refuses it instead of reporting the guard as enforcing Owns."""
+        self.assert_error(self.launch(cwd, "codex"), CODEX_SETUP)
+        self.assertFalse(Path(self.settings).exists())
+
+    def test_codex_in_standard_project_exits_2(self):
         repo = fixtures.make_repo(self.tmp / "p")
         fixtures.codex_config(self.codex_home, trusted=[repo])
-        out = self.ok(repo, "codex")
-        self.assertEqual(out["guard"], "standard")
-        self.assertEqual(out["tab_args"], self.standard_env())
-        self.assertEqual((out["agent_args"], out["before"]), ([], []))
-        self.assertIn("standard guard: ", out["note"])
-        self.assertIn("trust the guard's hooks in Codex's /hooks if you haven't", out["note"])
+        self.assert_codex_setup_stop(repo)
 
-    def test_codex_worktree_with_main_trusted(self):
+    def test_codex_in_standard_worktree_with_main_trusted_exits_2(self):
         repo = fixtures.make_repo(self.tmp / "p")
         wt = fixtures.add_worktree(repo, self.tmp / "wt")
         fixtures.codex_config(self.codex_home, trusted=[repo])
-        out = self.ok(wt, "codex")
+        self.assert_codex_setup_stop(wt)
+
+    def test_claude_in_the_same_standard_project_is_standard(self):
+        """The setup stop is Codex's alone: the same project still gives a Claude child the guard."""
+        repo = fixtures.make_repo(self.tmp / "p")
+        fixtures.codex_config(self.codex_home, trusted=[repo])
+        self.assert_codex_setup_stop(repo)
+        out = self.ok(repo)
         self.assertEqual(out["guard"], "standard")
         self.assertEqual(out["tab_args"], self.standard_env())
-        self.assertEqual((out["agent_args"], out["before"]), ([], FROZEN))
 
     def test_codex_only_parent_trusted_exits_2(self):
         repo = fixtures.make_repo(self.tmp / "p")
@@ -252,18 +261,21 @@ class SliceLaunchTest(unittest.TestCase):
         self.assert_error(self.launch(repo, "codex"), f"fix the project: {repo} runs the guard from its codex hooks, "
                           f"but Codex doesn't trust {repo}")
 
+    # The trust key forms of §7b r6 still count as trusted: an untrusted project would stop with
+    # "Codex doesn't trust" before the setup stop.
+
     def test_codex_trust_key_with_tilde(self):
         repo = fixtures.make_repo(self.tmp / "p")
         fixtures.codex_config(self.codex_home, text='[projects."~/p"]\ntrust_level = "trusted"\n')
         self.env["HOME"] = str(self.tmp)
-        self.assertEqual(self.ok(repo, "codex")["guard"], "standard")
+        self.assert_codex_setup_stop(repo)
 
     def test_codex_trust_key_through_symlink(self):
         repo = fixtures.make_repo(self.tmp / "p")
         link = self.tmp / "link"
         link.symlink_to(repo)
         fixtures.codex_config(self.codex_home, trusted=[link])
-        self.assertEqual(self.ok(repo, "codex")["guard"], "standard")
+        self.assert_codex_setup_stop(repo)
 
     def test_codex_wired_without_copier_answers_exits_2(self):
         repo = fixtures.make_repo(self.tmp / "p", copier=False)

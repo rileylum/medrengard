@@ -18,6 +18,10 @@ is parsed across every entry: the guard-calling PreToolUse entries together cove
 nor settings.local.json sets disableAllHooks. Hook files where no hook calls the guard give "python"
 for claude and "none" for codex. Any hook calling the guard with the wiring incomplete, or with
 another failed condition, exits 2 ("fix the project: ..."), as does any other bad input.
+
+A codex child in a standard project also exits 2 ("fix the setup: ..."): Codex runs the project's
+hooks without the tab's env, so the guard would never see the slice's STANDARD_* settings (design
+§7d, Gate 2). Only claude children get "standard".
 """
 import sys
 
@@ -252,14 +256,16 @@ def main():
     if reason is None:
         if not os.path.isfile(os.path.join(root, "pnpm-lock.yaml")):
             fail(f"fix the project: run pnpm install in {root} and commit pnpm-lock.yaml")
+        if a.kind == "codex":
+            # Gate 2: a live Codex child's guard record had owns: null, though its TUI had the env.
+            fail("fix the setup: Codex children don't receive the slice's STANDARD_* settings yet "
+                 "(their hooks run without the tab's env); use --kind claude")
         out["guard"] = "standard"
         out["tab_args"] = ["--env", f"STANDARD_OWNS={owns}", "--env", f"STANDARD_CHECK={a.check}",
                            "--env", f"STANDARD_STUCK={stuck}", "--env", "STANDARD_STOP_ROUNDS="]
         if not os.path.isfile(os.path.join(root, GUARD_FILE)):
             out["before"] = ["pnpm install --frozen-lockfile"]
-        out["note"] = f"standard guard: {root} is a wired standard project; its own {a.kind} hooks enforce Owns"
-        if a.kind == "codex":
-            out["note"] += "; trust the guard's hooks in Codex's /hooks if you haven't"
+        out["note"] = f"standard guard: {root} is a wired standard project; its own claude hooks enforce Owns"
     elif a.kind == "claude":
         settings = os.path.join(item, f"{a.name}.settings.json")
         hooks = os.path.join(MEDRENGARD, "hooks")
