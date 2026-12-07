@@ -139,7 +139,8 @@ layer of indirection").
 
 research standing question; design Owns/Reads, contract slices, seams, deletion and two-adapter
 tests; goldfish Owns-overlap blocker; implement parallel rules and `hooks/slice-launch.py`, which
-guards each slice child with the standard's own guard (`@standard/rules`) in generated projects and
+guards each Claude slice child with the standard's own guard (`@standard/rules`) in generated
+projects (Codex children aren't started there yet: their hooks don't get the slice's env) and
 with `hooks/guard-owns.py` and `hooks/check-on-stop.py` elsewhere; review-council boundary and
 erosion checks; review-packet erosion line.
 The slice guards keep honest children on their slice; deliberate tampering through Bash is out of

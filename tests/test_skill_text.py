@@ -61,6 +61,18 @@ class ImplementSkillText(unittest.TestCase):
             self.assertIn("keep honest children on their slice", text)
             self.assertIn("tampering through Bash is out of", text)
 
+    # Gate 2 (design §7d)
+
+    def test_no_codex_child_in_a_standard_project(self):
+        self.assertIn("In a standard project, start Claude children only", self.text)
+        self.assertIn("fix the setup", self.text)
+        self.assertIn("use `--kind claude`", self.text)
+        self.assertNotIn("trusted them in Codex's `/hooks`", self.text)
+
+    def test_startup_prompt_is_a_preflight_stop(self):
+        for text in ("stops at startup", "folder-trust prompt", "update prompt", "agent_not_ready"):
+            self.assertIn(text, self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

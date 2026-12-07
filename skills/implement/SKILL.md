@@ -63,8 +63,9 @@ owns file, an Owns line with a leading `./`, a trailing `/` or `[^`, an item fol
 `~/.medrengard`) or a project whose hooks call the guard but that isn't fully wired or fully a
 standard project ("fix the project: …": the guard missing from edits or Stop, `disableAllHooks`,
 Codex hooks that differ between the worktree and the main checkout, a missing committed
-`pnpm-lock.yaml`, an untrusted Codex checkout). Its stderr says what to fix; either way it's a
-preflight stop. Then start the child in herdr (use the `herdr` skill; it checks `HERDR_ENV` and the
+`pnpm-lock.yaml`, an untrusted Codex checkout), or a Codex child in a standard project ("fix the
+setup: …"; use `--kind claude`, see below). Its stderr says what to fix; any exit 2 is a preflight
+stop. Then start the child in herdr (use the `herdr` skill; it checks `HERDR_ENV` and the
 CLI is the authority on syntax):
 
 ```sh
@@ -76,17 +77,18 @@ herdr agent wait <slug>-s<N>        # run in the background; check the slice's o
 ```
 
 Tabs open without focus by default; leave the user's focus alone and tell them the tab's label.
-Copy `.note` into your report.
+Copy `.note` into your report. A child that stops at startup, before it takes the prompt (Claude's
+folder-trust prompt, Codex's update prompt; herdr reports `agent_not_ready`), is a preflight stop
+that needs the person: don't answer the prompt for them, leave the tab, write `stuck.md` and stop.
 
 The launcher picks one of three guards:
-- **standard**: a project generated from the standard whose own hook files are wired to
-  `@standard/rules`' guard (PreToolUse on edits and Stop, counted across all entries; no
-  `disableAllHooks`; for Codex, in the worktree and the main checkout alike, and Codex trusts the
-  main checkout). No extra settings; the tab carries `STANDARD_OWNS`, `STANDARD_CHECK` and
-  `STANDARD_STUCK`, and the project's hooks enforce them. Edits outside Owns are blocked (besides
-  new tests and ADRs, which the guard allows); when anything changed, Stop runs the check and sends
-  a failing stop back up to 3 times, then writes the stuck file itself. A Codex child's hooks run
-  only once the person has trusted them in Codex's `/hooks`, which the launcher can't see, so ask.
+- **standard**: a Claude child in a project generated from the standard whose own Claude hook
+  files are wired to `@standard/rules`' guard (PreToolUse on edits and Stop, counted across all
+  entries; no `disableAllHooks`). No extra settings; the tab carries
+  `STANDARD_OWNS`, `STANDARD_CHECK` and `STANDARD_STUCK`, and the project's hooks enforce them.
+  Edits outside Owns are blocked (besides new tests and ADRs, which the guard allows); when anything
+  changed, Stop runs the check and sends a failing stop back up to 3 times, then writes the stuck
+  file itself.
 - **python**: a Claude child in a repo where no hook calls the guard (not a standard project, or
   its hook files don't call the guard). The launcher writes `<name>.settings.json`, which runs
   medrengard's Python hooks on the launcher's Python, with hooks switched on even if the project
@@ -95,7 +97,12 @@ The launcher picks one of three guards:
 - **none**: a Codex child in a repo that isn't a standard project, or whose `.codex/hooks.json`
   doesn't call the guard. It runs unguarded: say so in the report, and the review council's
   gate-integrity lens is the only guard. A wired standard project that Codex doesn't trust is never
-  "none": the launcher exits 2, a preflight stop.
+  "none": the launcher exits 2, a preflight stop, as it does for any Codex child there.
+
+In a standard project, start Claude children only. Codex runs the project's hooks without the tab's
+env, so its guard would act as if a person were at the keyboard: no Owns, the project's default
+check, the stuck file in the repo (Gate 2, 2026-12-07). The launcher refuses a Codex child there
+with exit 2, "fix the setup: …; use `--kind claude`".
 
 Tests, lint and boundary config are outside the slice's files unless the design gave them to this
 slice. Under the python guard, a new test outside Owns is blocked like any other file. Under the
@@ -122,7 +129,8 @@ itself. Look at what changed in the stack, and at `git -C ~/dev/medrengard statu
 it.
 
 Model: Opus-class by default, never downgraded to save usage. On a quota limit, hand the slice to
-Codex and say so. The user can override harness or model at any point.
+Codex and say so; in a standard project, where the launcher refuses Codex, a quota limit is a stop:
+write `stuck.md` and hold for the user. The user can override harness or model at any point.
 
 **Serial by default.** Run slices in parallel only when the design marks them independent, their
 Owns lists don't overlap, and any shared contract they use was built in an earlier slice: at most
