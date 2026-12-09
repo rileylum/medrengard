@@ -24,9 +24,10 @@ A codex child gets "standard" too. Its tab_args add a blank CLAUDE_PROJECT_DIR (
 takes a Codex session's root from it), and its agent_args run the TUI with --no-daemon, so the hooks
 run in the tab's own process and see its STANDARD_* env (an interactive Codex otherwise attaches to a
 shared daemon whose env has none), in a fixed sandbox: workspace-write, on-request approvals, and the
-item folder as the only extra writable root. It also gets a canary: a prompt asking the child to
-create <root>/.medrengard-canary-<name> with apply_patch, which the guard must block as outside Owns
-before the lead sends the real prompt. The launcher exits 2 when that file already exists or when an
+item folder as the only extra writable root, and approvals_reviewer pinned to "user". It also gets a
+canary: a prompt asking the child to create <root>/.medrengard-canary-<name> with apply_patch, which
+the guard must block as outside Owns before the lead sends the real prompt; canary.prompt_sh is that
+prompt shell-quoted as one word. The launcher exits 2 when that file already exists or when an
 Owns glob covers it (PurePosixPath.full_match), since the canary could then not show Owns enforced.
 A codex "none" child gets the same sandbox agent_args, with no env and no canary: unguarded but
 sandboxed. Either way the lead branches and commits for a codex child, whose sandbox keeps .git
@@ -207,9 +208,11 @@ def toml_string(text):
 
 def codex_agent_args(item):
     """Codex's own server in the tab's process (--no-daemon), sandboxed: the checkout and the item
-    folder writable, .git read-only, anything else asks in the tab."""
+    folder writable, .git read-only, anything else asks in the tab. The approvals reviewer is pinned to
+    the person, so a config's auto_review can't approve an escalation in their place."""
     return ["--no-daemon", "-s", "workspace-write", "-a", "on-request",
-            "-c", f"sandbox_workspace_write.writable_roots=[{toml_string(item)}]"]
+            "-c", f"sandbox_workspace_write.writable_roots=[{toml_string(item)}]",
+            "-c", 'approvals_reviewer="user"']
 
 
 def codex_trust_reason(main):
@@ -288,7 +291,8 @@ def main():
         canary = None
         if a.kind == "codex":
             rel = f".medrengard-canary-{a.name}"
-            canary = {"prompt": CANARY_PROMPT.format(name=a.name), "path": os.path.join(root, rel)}
+            prompt = CANARY_PROMPT.format(name=a.name)
+            canary = {"prompt": prompt, "prompt_sh": shlex.quote(prompt), "path": os.path.join(root, rel)}
             if os.path.lexists(canary["path"]):
                 fail(f"remove {canary['path']}: a canary left by an earlier child, then launch again")
             # An early, clearer refusal, not the proof: the guard's matcher differs from Python's on some

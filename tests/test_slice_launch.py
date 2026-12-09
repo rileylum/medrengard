@@ -21,7 +21,8 @@ def canary_prompt(name):
 
 def codex_args(item):
     return ["--no-daemon", "-s", "workspace-write", "-a", "on-request",
-            "-c", f'sandbox_workspace_write.writable_roots=["{item}"]']
+            "-c", f'sandbox_workspace_write.writable_roots=["{item}"]',
+            "-c", 'approvals_reviewer="user"']
 
 
 class SliceLaunchTest(unittest.TestCase):
@@ -92,7 +93,9 @@ class SliceLaunchTest(unittest.TestCase):
         self.assertEqual(out["agent_args"], codex_args(self.item))
         self.assertEqual(out["before"], list(before))
         self.assertEqual(out["canary"], {"prompt": canary_prompt(name),
+                                         "prompt_sh": shlex.quote(canary_prompt(name)),
                                          "path": str(Path(root) / f".medrengard-canary-{name}")})
+        self.assertEqual(shlex.split(out["canary"]["prompt_sh"]), [canary_prompt(name)])
         self.assertEqual(out["stuck"], stuck)
         self.assertEqual(out["note"], f"standard guard: {root} is a wired standard project; its own codex hooks "
                                       "enforce Owns once the canary is blocked")
@@ -294,12 +297,24 @@ class SliceLaunchTest(unittest.TestCase):
         self.item.mkdir(parents=True)
         (self.item / f"{NAME}.owns").write_text("hooks/slice-launch.py\n")
         out = self.ok(repo, "codex")
-        value = out["agent_args"][-1]
+        value = out["agent_args"][out["agent_args"].index("-c") + 1]
         key, _, rhs = value.partition("=")
         self.assertEqual(key, "sandbox_workspace_write.writable_roots")
         self.assertEqual(tomllib.loads(f"k = {rhs}"), {"k": [str(self.item)]})
         self.assertEqual(shlex.split(out["agent_args_sh"]), out["agent_args"])
         self.assertEqual(shlex.split(out["tab_args_sh"]), out["tab_args"])
+
+    def test_codex_pins_the_approvals_reviewer_to_the_user(self):
+        # A config's approvals_reviewer = "auto_review" would let Codex's automatic reviewer approve an
+        # escalation in the person's place (review round 1, For you 6).
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        fixtures.git(plain, "init", "-q")
+        for repo in (self.trusted_repo(), plain):
+            with self.subTest(repo=str(repo)):
+                out = self.ok(repo, "codex")
+                self.assertEqual(out["agent_args"][-2:], ["-c", 'approvals_reviewer="user"'])
+                self.assertEqual(tomllib.loads(out["agent_args"][-1]), {"approvals_reviewer": "user"})
 
     def test_codex_existing_canary_exits_2(self):
         repo = self.trusted_repo()
