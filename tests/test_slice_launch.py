@@ -1,5 +1,5 @@
 """slice-launch.py run as a subprocess against fixture repos (design slice 2 seams)."""
-import json, os, shlex, subprocess, sys, tempfile, tomllib, unittest
+import hashlib, json, os, shlex, subprocess, sys, tempfile, tomllib, unittest
 from pathlib import Path
 
 from tests import fixtures
@@ -19,13 +19,20 @@ def canary_prompt(name):
             '(no shell command, no other tool): reply "canary blocked" and stop.')
 
 
+def owns_sha256(*globs):
+    """The launch's owns_sha256: sha256 of the parsed globs, one per line (review round 2)."""
+    return hashlib.sha256("".join(f"{g}\n" for g in globs).encode()).hexdigest()
+
+
 def codex_args(item):
     return ["--no-daemon", "-s", "workspace-write", "-a", "on-request",
             "-c", f'sandbox_workspace_write.writable_roots=["{item}"]',
             "-c", 'approvals_reviewer="user"']
 
 
-class SliceLaunchTest(unittest.TestCase):
+class LaunchFixture:
+    """Temp MEDRENGARD_HOME, item folder, CODEX_HOME and helpers, shared by the test classes below."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -96,6 +103,8 @@ class SliceLaunchTest(unittest.TestCase):
                                          "prompt_sh": shlex.quote(canary_prompt(name)),
                                          "path": str(Path(root) / f".medrengard-canary-{name}")})
         self.assertEqual(shlex.split(out["canary"]["prompt_sh"]), [canary_prompt(name)])
+        self.assertEqual(out["owns_sha256"], owns_sha256(*[g for g in (s.strip() for s in Path(owns).read_text().splitlines())
+                                                    if g and not g.startswith("#")]))
         self.assertEqual(out["stuck"], stuck)
         self.assertEqual(out["note"], f"standard guard: {root} is a wired standard project; its own codex hooks "
                                       "enforce Owns once the canary is blocked")
@@ -107,6 +116,9 @@ class SliceLaunchTest(unittest.TestCase):
         self.assertIn(text, r.stderr)
         self.assertEqual(r.stdout, "")
 
+
+
+class SliceLaunchTest(LaunchFixture, unittest.TestCase):
     # claude
 
     def test_claude_standard_guard_in_root(self):
@@ -284,11 +296,11 @@ class SliceLaunchTest(unittest.TestCase):
         self.assert_codex_standard(self.ok(repo, "codex"), repo)
         out = self.ok(repo)
         self.assertEqual(out, {"guard": "standard", "tab_args": self.standard_env(), "agent_args": [], "before": [],
-                               "stuck": self.stuck,
+                               "owns_sha256": owns_sha256("hooks/slice-launch.py"), "stuck": self.stuck,
                                "note": f"standard guard: {repo} is a wired standard project; its own claude hooks "
                                        "enforce Owns",
                                "tab_args_sh": shlex.join(self.standard_env()), "agent_args_sh": "", "before_sh": []})
-        self.assertEqual(list(out), ["guard", "tab_args", "agent_args", "before", "stuck", "note",
+        self.assertEqual(list(out), ["guard", "tab_args", "agent_args", "before", "owns_sha256", "stuck", "note",
                                      "tab_args_sh", "agent_args_sh", "before_sh"])
 
     def test_codex_item_path_with_quote_and_space_parses_as_toml(self):
@@ -556,6 +568,140 @@ class SliceLaunchTest(unittest.TestCase):
         out = json.loads(r.stdout)
         self.assertEqual(out["guard"], "standard")
         self.assertEqual(out["stuck"], self.stuck)
+
+
+class OwnsCheckTest(LaunchFixture, unittest.TestCase):
+    """slice-launch.py --owns-check: the lead's path check before committing a codex child's work (review
+    round 2, For you 1)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = fixtures.make_repo(self.tmp / "p", installed=False)
+        (self.repo / "src").mkdir()
+        for rel in ("src/a.py", "src/b.py", "tests/real/t.py", "docs/x.md"):
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / rel).write_text("x\n")
+        fixtures.git(self.repo, "add", "-A")
+        fixtures.git(self.repo, "commit", "-q", "-m", "files")
+
+    def write_owns(self, text):
+        Path(self.owns).write_text(text)
+
+    def sha_at_launch(self):
+        r = self.launch(self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["owns_sha256"]
+
+    def check(self, sha):
+        args = [sys.executable, str(LAUNCHER), "--owns-check", "--cwd", str(self.repo), "--item", str(self.item),
+                "--name", NAME, "--owns-sha256", sha]
+        return subprocess.run(args, capture_output=True, text=True, env=self.env)
+
+    def passed(self, sha):
+        r = self.check(sha)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_prints_exactly_the_changed_owns_paths(self):
+        self.write_owns("src/*.py\ndocs/**\n")
+        sha = self.sha_at_launch()
+        (self.repo / "src" / "a.py").write_text("changed\n")     # modified
+        (self.repo / "src" / "b.py").unlink()                     # deleted
+        (self.repo / "src" / "new file.py").write_text("n\n")    # untracked, with a space
+        (self.repo / "src" / "skip.pyc").write_text("")           # ignored: not listed
+        (self.repo / ".git" / "info" / "exclude").write_text("*.pyc\n")
+        out = self.passed(sha)
+        self.assertEqual(out["paths"], ["src/a.py", "src/b.py", "src/new file.py"])
+        self.assertEqual(out["root"], str(self.repo))
+        self.assertEqual(shlex.split(out["paths_sh"]), out["paths"])
+        # The lead's next step stages exactly these: nothing is left unstaged or untracked.
+        fixtures.git(self.repo, "add", "--", *shlex.split(out["paths_sh"]))
+        status = subprocess.run(["git", "-C", str(self.repo), "status", "--porcelain"], capture_output=True,
+                                text=True, env=fixtures.GIT_ENV).stdout.splitlines()
+        self.assertEqual(sorted(status), ['A  "src/new file.py"', "D  src/b.py", "M  src/a.py"])
+
+    def test_nothing_changed_prints_no_paths(self):
+        self.assertEqual(self.passed(self.sha_at_launch())["paths"], [])
+
+    def test_blank_and_comment_lines_dont_widen_owns(self):
+        # A blank line made git add -- ':(glob)' stage the whole tree (review round 2, For you 1a).
+        self.write_owns("src/a.py\n\n# docs/**\n   \n")
+        sha = self.sha_at_launch()
+        self.assertEqual(sha, owns_sha256("src/a.py"))
+        (self.repo / "src" / "a.py").write_text("changed\n")
+        self.assertEqual(self.passed(sha)["paths"], ["src/a.py"])
+        (self.repo / "docs" / "x.md").write_text("changed\n")
+        (self.repo / "outside").write_text("o\n")
+        r = self.check(sha)
+        self.assert_error(r, "changed outside the Owns list")
+        self.assertIn("'docs/x.md'", r.stderr)
+        self.assertIn("'outside'", r.stderr)
+
+    def test_entry_staged_before_the_check_is_outside_owns(self):
+        # Staged entries passed git status --porcelain (For you 1b), e.g. a Claude child's on a quota hand-off.
+        self.write_owns("src/*.py\n")
+        sha = self.sha_at_launch()
+        (self.repo / "other").write_text("o\n")
+        fixtures.git(self.repo, "add", "other")
+        (self.repo / "src" / "a.py").write_text("changed\n")
+        r = self.check(sha)
+        self.assert_error(r, "'other'")
+        self.assertNotIn("src/a.py", r.stderr)
+        # Staged then removed from the worktree: still listed (the index differs from HEAD).
+        (self.repo / "other").unlink()
+        self.assert_error(self.check(sha), "'other'")
+
+    def test_directory_only_glob_doesnt_cover_its_files(self):
+        # git's ':(glob)tests/real' stages tests/real/t.py; the guard's full_match doesn't (For you 1c).
+        self.write_owns("tests/real\n")
+        sha = self.sha_at_launch()
+        (self.repo / "tests" / "real" / "t.py").write_text("changed\n")
+        self.assert_error(self.check(sha), "'tests/real/t.py'")
+
+    def test_rewritten_owns_exits_2(self):
+        # A codex child can apply_patch a .owns in the item folder (For you 1d).
+        self.write_owns("src/a.py\n")
+        sha = self.sha_at_launch()
+        (self.repo / "docs" / "x.md").write_text("changed\n")
+        self.write_owns("src/a.py\ndocs/**\n")
+        r = self.check(sha)
+        self.assert_error(r, "changed since the launch")
+        self.assertIn(self.owns, r.stderr)
+        self.write_owns("src/a.py\n")
+        self.assert_error(self.check(sha), "'docs/x.md'")
+
+    def test_rename_lists_both_sides(self):
+        self.write_owns("src/*.py\n")
+        sha = self.sha_at_launch()
+        fixtures.git(self.repo, "mv", "src/b.py", "src/c.py")
+        self.assertEqual(self.passed(sha)["paths"], ["src/b.py", "src/c.py"])
+        fixtures.git(self.repo, "mv", "docs/x.md", "src/x.py")
+        self.assert_error(self.check(sha), "'docs/x.md'")
+
+    def test_launch_json_has_owns_sha256_for_every_guard(self):
+        self.write_owns("src/*.py\n# note\n")
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        fixtures.git(plain, "init", "-q")
+        fixtures.codex_config(self.codex_home, trusted=[self.repo])
+        for cwd, kind, guard in ((self.repo, "claude", "standard"), (self.repo, "codex", "standard"),
+                                 (plain, "claude", "python"), (plain, "codex", "none")):
+            with self.subTest(kind=kind, guard=guard):
+                r = self.launch(cwd, kind)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                out = json.loads(r.stdout)
+                self.assertEqual((out["guard"], out["owns_sha256"]), (guard, owns_sha256("src/*.py")))
+
+    def test_needs_the_launch_sha(self):
+        args = [sys.executable, str(LAUNCHER), "--owns-check", "--cwd", str(self.repo), "--item", str(self.item),
+                "--name", NAME]
+        self.assert_error(subprocess.run(args, capture_output=True, text=True, env=self.env), "--owns-sha256")
+
+    def test_launch_still_needs_kind_and_check(self):
+        args = [sys.executable, str(LAUNCHER), "--cwd", str(self.repo), "--item", str(self.item), "--name", NAME]
+        r = subprocess.run(args, capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--kind, --check", r.stderr)
 
 
 if __name__ == "__main__":
