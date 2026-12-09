@@ -139,13 +139,15 @@ layer of indirection").
 
 research standing question; design Owns/Reads, contract slices, seams, deletion and two-adapter
 tests; goldfish Owns-overlap blocker; implement parallel rules and `hooks/slice-launch.py`, which
-guards each Claude slice child with the standard's own guard (`@standard/rules`) in generated
-projects (Codex children aren't started there yet: their hooks don't get the slice's env) and
-with `hooks/guard-owns.py` and `hooks/check-on-stop.py` elsewhere; review-council boundary and
-erosion checks; review-packet erosion line.
+guards each slice child with the standard's own guard (`@standard/rules`) in generated projects
+(Claude children, and Codex children started with `--no-daemon` so their hooks get the slice's env,
+in a fixed sandbox, after a canary edit the guard must block; the lead does a Codex child's git
+writes) and Claude children with `hooks/guard-owns.py` and `hooks/check-on-stop.py` elsewhere;
+review-council boundary and erosion checks; review-packet erosion line.
 The slice guards keep honest children on their slice; deliberate tampering through Bash is out of
-scope, as in the standard (a child can still plant files that change later launches, or edit
-medrengard's own hooks, so children never run in a bypass permission mode).
+scope, as in the standard, and so are Codex's shell writes (the guard sees its `apply_patch` only;
+a child can still plant files that change later launches, or edit medrengard's own hooks, so
+children never run in a bypass permission mode).
 No periodic clean-up pass (user's call).
 
 ## Corrections

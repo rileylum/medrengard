@@ -61,17 +61,55 @@ class ImplementSkillText(unittest.TestCase):
             self.assertIn("keep honest children on their slice", text)
             self.assertIn("tampering through Bash is out of", text)
 
-    # Gate 2 (design §7d)
+    # Gate 2 (design §7d), reversed by codex-children-standard-guard slice 3
 
-    def test_no_codex_child_in_a_standard_project(self):
-        self.assertIn("In a standard project, start Claude children only", self.text)
-        self.assertIn("fix the setup", self.text)
-        self.assertIn("use `--kind claude`", self.text)
+    def test_codex_children_allowed_in_a_standard_project(self):
+        self.assertNotIn("start Claude children only", self.text)
+        self.assertNotIn("use `--kind claude`", self.text)
+        self.assertNotIn("fix the setup", self.text)
         self.assertNotIn("trusted them in Codex's `/hooks`", self.text)
+        self.assertIn("--no-daemon", self.text)
 
     def test_startup_prompt_is_a_preflight_stop(self):
         for text in ("stops at startup", "folder-trust prompt", "update prompt", "agent_not_ready"):
             self.assertIn(text, self.text)
+
+    # codex-children-standard-guard slice 3
+
+    def test_codex_canary(self):
+        for text in ("canary", ".canary.prompt", ".canary.path", "not in this slice's Owns list"):
+            self.assertIn(text, self.text)
+        self.assertIn("A canary that got through is a stop", self.text)
+
+    def test_codex_hook_review_is_a_hold_the_lead_never_answers(self):
+        self.assertIn("hook review", self.text)
+        self.assertIn("The lead never approves it and sends no keys to the tab", self.text)
+        self.assertIn("A rejected hook or a closed tab is a stop", self.text)
+
+    def test_lead_branches_and_commits_for_every_codex_child(self):
+        self.assertIn("For every Codex child", self.text)
+        self.assertIn("the lead branches before launch and commits after", self.text)
+        self.assertIn("agent wait <slug>-s<N> --until idle", self.text)
+
+    def test_codex_fix_round_per_slice_branch(self):
+        self.assertIn("fix-N-slice-K", self.text)
+        self.assertIn("git rebase --update-refs --onto", self.text)
+        self.assertIn("A rebase conflict is a stop", self.text)
+        self.assertIn("counts rounds, not children", self.text)
+
+    def test_quota_hand_off_to_codex_everywhere(self):
+        self.assertIn("On a quota limit, hand the slice to Codex", " ".join(self.text.split()))
+        self.assertNotIn("a quota limit is a stop", self.text)
+        self.assertNotIn("where the launcher refuses Codex", self.text)
+
+    def test_codex_shell_writes_are_a_known_limit(self):
+        for text in (self.text, ARCHITECTURE.read_text()):
+            self.assertIn("apply_patch", text)
+
+    def test_architecture_no_longer_excludes_codex(self):
+        text = ARCHITECTURE.read_text()
+        self.assertNotIn("Codex children aren't started there yet", text)
+        self.assertIn("--no-daemon", text)
 
 
 if __name__ == "__main__":
