@@ -20,7 +20,10 @@ def hook_file(wired, kind="claude"):
     """A hook file shaped like the template's (PreToolUse on edits plus Stop), or an unwired one."""
     if not wired:
         return json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]}})
-    cmd = f'node "$CLAUDE_PROJECT_DIR/node_modules/{MARKER}" {kind}'
+    if kind == "claude":
+        cmd = f'node "$CLAUDE_PROJECT_DIR/node_modules/{MARKER}" claude'
+    else:  # the template's shape: a Codex tab blanks CLAUDE_PROJECT_DIR, so the root comes from git
+        cmd = f'r=$(git rev-parse --show-toplevel 2>/dev/null) || exit 2; node "$r/node_modules/{MARKER}" codex'
     matcher = "Edit|Write|NotebookEdit" if kind == "claude" else "apply_patch"
     return json.dumps({"hooks": {
         "PreToolUse": [{"matcher": matcher, "hooks": [{"type": "command", "command": f"{cmd} pre-edit"}]}],
