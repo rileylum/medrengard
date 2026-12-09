@@ -62,7 +62,8 @@ python3 ~/dev/medrengard/hooks/slice-launch.py --cwd <repo or worktree> --item <
   --name slice-N --kind <claude | codex> --check '<slice check command>'
 ```
 
-It prints one JSON object: `guard`, `tab_args`, `agent_args`, `before`, `stuck` and `note` (and
+It prints one JSON object: `guard`, `tab_args`, `agent_args`, `before`, `owns_sha256` (keep it for
+the Owns check after a Codex child), `stuck` and `note` (and
 `canary` for a Codex child under the standard guard), plus the same arguments ready for a shell
 line: `tab_args_sh`, `agent_args_sh` (already quoted; paste them as they are) and `before_sh`
 (each command quoted as one word, for `sh -c`). Never build
@@ -82,22 +83,23 @@ on syntax):
 # run each entry of .before_sh inside <repo or worktree> as: sh -c <entry>; a failure is a preflight stop
 herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd <repo or worktree> --label <slug>-s<N> <.tab_args_sh>
 herdr agent start <slug>-s<N> --kind <claude | codex> --pane <root pane id> -- <.agent_args_sh>
-herdr agent prompt <slug>-s<N> '/implement <item folder> slice N'
-herdr agent wait <slug>-s<N>        # run in the background; check the slice's outline tick after
+herdr agent prompt <slug>-s<N> '/implement <item folder> slice N' --wait
+herdr agent wait <slug>-s<N>        # run both in the background; check the slice's outline tick after
 ```
 
 For a Codex child the loop gains the lead's git steps and, under the standard guard, the canary:
 
 ```sh
-git -C <repo or worktree> switch -c <item slug>/<N>-<slice name> <previous slice's branch>  # before the launcher
+git -C <repo or worktree> switch -c <item slug>/<N>-<slice name> <previous slice's branch, or the default branch for slice 1>  # before the launcher
 # launcher, before, tab create, agent start as above; hook review: the user's word in chat; then, guard "standard" only:
 herdr agent prompt <slug>-s<N> <.canary.prompt_sh> --wait
 test ! -e <.canary.path> && herdr agent read <slug>-s<N> --source recent-unwrapped | grep -F "not in this slice's Owns list"
-herdr agent prompt <slug>-s<N> '/implement <item folder> slice N'
+herdr agent prompt <slug>-s<N> '/implement <item folder> slice N' --wait
 herdr agent wait <slug>-s<N>        # idle, done or blocked; on blocked, name the tab to the user and wait again
-# rerun the slice's check; then stage only Owns, one pathspec per line of <name>.owns:
-git -C <repo or worktree> add -- ':(glob)<line>'   # per line; a line matching no file fails: skip it
-git -C <repo or worktree> status --porcelain     # any line not staged-only is outside Owns: stop, no commit
+# rerun the slice's check; then the Owns check, with the owns_sha256 the launch printed:
+python3 ~/dev/medrengard/hooks/slice-launch.py --owns-check --cwd <repo or worktree> --item <item folder> \
+  --name slice-N --owns-sha256 <.owns_sha256>    # exit 2: a path outside Owns, or a rewritten .owns: stop, no commit
+git -C <.root> add -- <.paths_sh>
 git -C <repo or worktree> commit -m '<message from the child's report>'
 ```
 
@@ -151,7 +153,7 @@ remove the file if present, write `stuck.md` ("the canary didn't show the guard 
 A canary that got through is a stop, never a warning. The canary shows a rejected PreToolUse hook,
 not a rejected SessionStart or Stop hook, which is why the user approves all of the guard's hooks.
 Two steps of yours after the child cover a missing Stop hook in part: your rerun of the check (its
-send-back) and staging only Owns (its integrity check, for files outside Owns).
+send-back) and the Owns check (its integrity check, for files outside Owns).
 
 **Git for a Codex child.** Codex's sandbox keeps `.git` read-only, so the child can't branch or
 commit. For every Codex child (guard "standard" or "none"),
@@ -159,13 +161,20 @@ the lead branches before launch and commits after:
 - Create the slice's branch before calling the launcher. If the slice's branch already exists (a
   quota hand-off from a Claude child, or a retried launch), switch to it, or stay on it; a Claude
   child's uncommitted edits stay in the tree for the Codex child.
-- Wait with a bare `herdr agent wait <slug>-s<N>`, which returns on idle, done or blocked. Blocked
-  means a sandbox approval is waiting in the tab: tell the user the tab's label and wait again.
-- Rerun the slice's check, then stage only Owns: `git add -- ':(glob)<line>'` for each line of
-  `<name>.owns` (a line that matches no file makes `git add` fail with "did not match any files":
-  skip that line). Then `git status --porcelain`: anything still changed or untracked (a line whose
-  second column isn't a space, or `??`) is outside Owns (a shell write, a new test or ADR the guard
-  allowed, an artifact of your own check) and is a stop: write `stuck.md`, no commit.
+- Send the slice prompt with `--wait` (it needs to see the child working before it matches idle,
+  done or blocked; after a plain prompt the next wait can return at once on the idle state the
+  canary left), then wait with a bare `herdr agent wait <slug>-s<N>`, which returns on idle, done
+  or blocked. Blocked means a sandbox approval is waiting in the tab: tell the user the tab's label
+  and wait again.
+- Rerun the slice's check, then run the launcher's Owns check: `--owns-check` with the same
+  `--cwd`, `--item` and `--name` and `--owns-sha256 <.owns_sha256>` from the launch. It parses
+  `<name>.owns` again (blank and `#` lines dropped), lists every changed path (`git diff --name-only
+  HEAD`, `git diff --cached --name-only`, `git ls-files --others --exclude-standard`; staged entries
+  count), and matches each with the guard's `full_match` rule. Exit 2 is a stop: write `stuck.md`, no
+  commit. It means a path outside Owns (a shell write, a new test or ADR the guard allowed, an
+  artifact of your own check, an entry staged before the child), or a `.owns` whose globs changed
+  since the launch. Otherwise stage exactly the paths it printed: `git -C <.root> add -- <.paths_sh>`.
+  An empty `paths` means nothing changed: no commit; say so in your report.
 - Commit with the message from the child's report, and mark the slice ✅ with its SHA in the
   outline.
 
@@ -173,8 +182,8 @@ The child never touches `.git`.
 
 The guard's PreToolUse sees Codex's `apply_patch` but no shell write (`echo > f`, `sed -i`): the
 same line as Bash for Claude, below. Its Stop hook's integrity check does catch shell writes (every
-path added, removed or re-hashed since the session started, by any route), and so does your
-`git status --porcelain` before the commit.
+path added, removed or re-hashed since the session started, by any route), and so does your Owns
+check before the commit.
 
 Tests, lint and boundary config are outside the slice's files unless the design gave them to this
 slice. Under the python guard, a new test outside Owns is blocked like any other file. Under the
@@ -186,7 +195,8 @@ The standard guard allows edits outside the checkout (the python guard blocks th
 `~/.medrengard`). For a Claude child, Claude Code's own permission check still asks before it
 writes outside its working folders, unless the child runs in a bypass mode, which is why children
 never do. A Codex child's sandbox asks the same way outside the checkout and the item folder; the
-item folder itself is writable without asking, its `*.owns` files included. The python guard also
+item folder itself is writable without asking, its `*.owns` files included: the Owns check refuses a
+`.owns` whose globs changed since its launch (`owns_sha256`). The python guard also
 blocks every `*.owns` and `*.settings.json` in the item folder, so
 no slice can widen its own or a sibling's Owns; the rest of the item folder, `design.html`
 included, stays editable.
@@ -195,7 +205,9 @@ The guards keep honest children on their slice. Deliberate tampering through Bas
 as in the standard: neither guard reads Bash writes. Known limits under that line: an earlier child
 can plant files through Bash that change later launches (fake hook wiring, a stubbed guard in
 `node_modules`, which git ignores), and a standard-guard child can edit medrengard's own launcher,
-hooks and skills, which you then run.
+hooks and skills, which you then run. And the guard's Stop check runs outside Codex's sandbox, with
+the user's permissions: the hooks are host processes, so code a Codex child owns (a test, a build
+script) runs unsandboxed at Stop, before you review the diff.
 
 You run code from the children unguarded: rerunning a child's checks, `before`'s `pnpm install`,
 which runs the project's lifecycle scripts (a child could have planted one), and the launcher
@@ -265,10 +277,10 @@ lowest branch first, for each affected slice K:
 2. Write `<item folder>/fix-N-slice-K.owns` (slice K's Owns) and call the launcher with
    `--name fix-N-slice-K`; the stuck file and canary follow the name.
 3. Start the child as for a Codex slice (hook review, canary) and prompt it with
-   `/implement <item folder> fix-N-slice-K <review file>`.
-4. When the wait returns (blocked: name the tab and wait again), rerun slice K's check, stage only
-   slice K's Owns and check `git status --porcelain` as for a slice, and commit on top of slice K
-   with the child's message.
+   `/implement <item folder> fix-N-slice-K <review file>`, with `--wait`.
+4. When the wait returns (blocked: name the tab and wait again), rerun slice K's check, run the Owns
+   check with `--name fix-N-slice-K` and stage the paths it printed as for a slice, and commit on top
+   of slice K with the child's message.
 5. Unless K is the top slice, carry the stack:
    `git rebase --update-refs --onto <slice K branch> $OLD <top slice branch>`.
    `--update-refs` also moves any other local branch that points into the replayed slices, so a

@@ -118,9 +118,12 @@ class ImplementSkillText(unittest.TestCase):
         self.assertIn("Ruling (fix N)", codex_fix)
 
     def test_lead_stages_only_owns_for_a_codex_child(self):
+        # Review round 2 replaced round 1's pathspec staging with the launcher's path check.
         self.assertNotIn("add -A", self.text)
-        self.assertIn("':(glob)<line>'", self.text)
-        self.assertIn("git status --porcelain", self.text)
+        self.assertNotIn(":(glob)", self.text)
+        self.assertIn("--owns-check", self.text)
+        self.assertIn("--owns-sha256 <.owns_sha256>", self.text)
+        self.assertIn("add -- <.paths_sh>", self.text)
         self.assertIn("outside Owns", self.text)
 
     def test_stop_catches_shell_writes(self):
@@ -146,6 +149,32 @@ class ImplementSkillText(unittest.TestCase):
     def test_canary_prompt_sent_pre_quoted(self):
         self.assertIn(".canary.prompt_sh", self.text)
         self.assertNotIn("shell-quoted>", self.text)
+
+    # codex-children-standard-guard review round 2 (fix 2)
+
+    def test_slice_prompt_is_sent_with_wait(self):
+        self.assertEqual(self.text.count("'/implement <item folder> slice N' --wait"), 2)
+        self.assertNotIn("'/implement <item folder> slice N'\n", self.text)
+
+    def test_codex_branch_names_its_base_for_slice_1(self):
+        self.assertIn("<previous slice's branch, or the default branch for slice 1>", self.text)
+
+    def test_launch_prints_owns_sha256(self):
+        self.assertIn("`owns_sha256`", self.text)
+
+    def test_owns_check_in_the_codex_fix_round(self):
+        fix = self.text.split("## Fix", 1)[1]
+        self.assertIn("--name fix-N-slice-K", fix)
+        self.assertNotIn("porcelain", fix)
+
+    def test_stop_check_runs_outside_the_sandbox_is_a_known_limit(self):
+        self.assertIn("the guard's Stop check runs outside Codex's sandbox, with the user's permissions",
+                      " ".join(self.text.split()))
+
+    def test_architecture_names_the_owns_check(self):
+        text = ARCHITECTURE.read_text()
+        self.assertIn("--owns-check", text)
+        self.assertNotIn("stages only Owns", text)
 
 
 if __name__ == "__main__":

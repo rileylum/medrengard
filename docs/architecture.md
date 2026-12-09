@@ -146,8 +146,9 @@ writes) and Claude children with `hooks/guard-owns.py` and `hooks/check-on-stop.
 review-council boundary and erosion checks; review-packet erosion line.
 The slice guards keep honest children on their slice; deliberate tampering through Bash is out of
 scope, as in the standard. The guard's PreToolUse sees Codex's `apply_patch` but no shell write; its
-Stop hook's integrity check catches shell writes, and the lead stages only Owns before committing a
-Codex child's work. A child can still plant files that change later launches, or edit medrengard's
+Stop hook's integrity check catches shell writes, and before committing a Codex child's work the lead
+checks every changed path against Owns (`slice-launch.py --owns-check`), which also refuses a `.owns`
+rewritten since the launch. The Stop check itself runs outside Codex's sandbox. A child can still plant files that change later launches, or edit medrengard's
 own hooks, so children never run in a bypass permission mode.
 No periodic clean-up pass (user's call).
 
