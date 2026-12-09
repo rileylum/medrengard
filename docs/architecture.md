@@ -145,9 +145,10 @@ in a fixed sandbox, after a canary edit the guard must block; the lead does a Co
 writes) and Claude children with `hooks/guard-owns.py` and `hooks/check-on-stop.py` elsewhere;
 review-council boundary and erosion checks; review-packet erosion line.
 The slice guards keep honest children on their slice; deliberate tampering through Bash is out of
-scope, as in the standard, and so are Codex's shell writes (the guard sees its `apply_patch` only;
-a child can still plant files that change later launches, or edit medrengard's own hooks, so
-children never run in a bypass permission mode).
+scope, as in the standard. The guard's PreToolUse sees Codex's `apply_patch` but no shell write; its
+Stop hook's integrity check catches shell writes, and the lead stages only Owns before committing a
+Codex child's work. A child can still plant files that change later launches, or edit medrengard's
+own hooks, so children never run in a bypass permission mode.
 No periodic clean-up pass (user's call).
 
 ## Corrections

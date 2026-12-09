@@ -89,7 +89,7 @@ class ImplementSkillText(unittest.TestCase):
     def test_lead_branches_and_commits_for_every_codex_child(self):
         self.assertIn("For every Codex child", self.text)
         self.assertIn("the lead branches before launch and commits after", self.text)
-        self.assertIn("agent wait <slug>-s<N> --until idle", self.text)
+        self.assertIn("herdr agent wait <slug>-s<N>", self.text)
 
     def test_codex_fix_round_per_slice_branch(self):
         self.assertIn("fix-N-slice-K", self.text)
@@ -110,6 +110,42 @@ class ImplementSkillText(unittest.TestCase):
         text = ARCHITECTURE.read_text()
         self.assertNotIn("Codex children aren't started there yet", text)
         self.assertIn("--no-daemon", text)
+
+    # codex-children-standard-guard review round 1 (fix 1)
+
+    def test_codex_fix_child_rulings_go_in_the_design(self):
+        codex_fix = self.text.split("**Codex fix child**", 1)[1].split("## ", 1)[0]
+        self.assertIn("Ruling (fix N)", codex_fix)
+
+    def test_lead_stages_only_owns_for_a_codex_child(self):
+        self.assertNotIn("add -A", self.text)
+        self.assertIn("':(glob)<line>'", self.text)
+        self.assertIn("git status --porcelain", self.text)
+        self.assertIn("outside Owns", self.text)
+
+    def test_stop_catches_shell_writes(self):
+        for text in (self.text, ARCHITECTURE.read_text()):
+            self.assertNotIn("not its shell writes", text)
+            self.assertNotIn("and so are Codex's shell writes", text)
+            self.assertIn("integrity", text)
+        self.assertIn("approve all of the guard's hooks", self.text)
+
+    def test_waits_on_a_codex_child_without_until_idle(self):
+        self.assertNotIn("--until idle", self.text)
+        self.assertIn("blocked", self.text)
+
+    def test_hook_review_waits_for_the_users_word(self):
+        self.assertIn("word in chat", self.text)
+
+    def test_existing_slice_branch_is_reused(self):
+        self.assertIn("If the slice's branch already exists", self.text)
+
+    def test_fix_rebase_moves_other_branches(self):
+        self.assertIn("a tag, not a branch", self.text)
+
+    def test_canary_prompt_sent_pre_quoted(self):
+        self.assertIn(".canary.prompt_sh", self.text)
+        self.assertNotIn("shell-quoted>", self.text)
 
 
 if __name__ == "__main__":
