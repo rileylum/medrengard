@@ -8,10 +8,16 @@ description: Build an approved design.html slice by slice, each slice in a fresh
 Build what `design.html` says, one slice at a time, and leave a record good enough for review.
 Structure from HumanLayer RPI's `implement-outline`; rulings and ledger idea from Superpowers.
 
-Three modes:
+Four modes. The arguments alone say which one you are in:
 - **Lead** (`/implement <item folder>`): the attended session. Runs the slices, never writes code.
+- **Fix lead** (`/implement <item folder> fix <review file>`): the attended session starts a fix round
+  after review. Launches one fix child, never writes code.
 - **Slice** (`/implement <item folder> slice N`): a child session. Builds one slice.
-- **Fix** (`/implement <item folder> fix <review file>`): a fix round after review.
+- **Fix child** (`/implement <item folder> fix-N <review file>`, e.g. `fix-1`): a child session.
+  Builds one fix round itself.
+
+Slice and fix children never launch, wait for or look for other children, even when a herdr tab
+or agent for their own slice or round exists: that tab is you.
 
 ## Lead
 
@@ -171,12 +177,20 @@ manual checks waiting, rulings made, each child's guard note, and any `stuck*.md
 
 ## Fix
 
-Input: the review's confirmed findings. One fresh child per round, given the item folder and the
-review file; it fixes on the affected slice branches, reruns their checks, commits on top, and
-rebases the stack. Guard it the same way: write the affected slices' Owns lists combined to
-`<item folder>/fix-N.owns` and call the launcher with `--name fix-N`. The child writes
-`stuck-fix-N.md` if it stops. Round 2 runs on a stronger model or higher effort. **At most 2
-rounds.** Whatever is left goes into `stuck.md` for the user.
+Input: the review's confirmed findings, and the user's rulings on its *For you* items.
+
+**Fix lead** (`fix <review file>`): pick the round number N (1, or 2 after an earlier round). Write
+the affected slices' Owns lists combined to `<item folder>/fix-N.owns` and call the launcher with
+`--name fix-N`, as for a slice. Start one fresh child and prompt it with
+`/implement <item folder> fix-N <review file>` and nothing else: the round number is what tells it
+that it is the child. Check its evidence as for a slice. Round 2 runs on a stronger model or
+higher effort. **At most 2 rounds.** Whatever is left goes into `stuck.md` for the user.
+
+**Fix child** (`fix-N <review file>`): you build the round; no one else will. Read the documents as
+a slice does, then the review file. Fix each item on the affected slice's branch, rerun that
+slice's checks, commit on top, and carry the stack with `git rebase --update-refs`. Rulings go in
+`design.html` as `Ruling (fix N): …`. If you stop, write `stuck-fix-N.md`. Report to the lead in
+five lines or fewer.
 
 ## `stuck.md`
 
