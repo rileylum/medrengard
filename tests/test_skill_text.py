@@ -5,6 +5,7 @@ import unittest
 
 SKILL = pathlib.Path(__file__).resolve().parent.parent / "skills" / "implement" / "SKILL.md"
 ARCHITECTURE = pathlib.Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
+LAUNCHER = pathlib.Path(__file__).resolve().parent.parent / "hooks" / "slice-launch.py"
 
 
 class ImplementSkillText(unittest.TestCase):
@@ -61,17 +62,173 @@ class ImplementSkillText(unittest.TestCase):
             self.assertIn("keep honest children on their slice", text)
             self.assertIn("tampering through Bash is out of", text)
 
-    # Gate 2 (design §7d)
+    # Gate 2 (design §7d), reversed by codex-children-standard-guard slice 3
 
-    def test_no_codex_child_in_a_standard_project(self):
-        self.assertIn("In a standard project, start Claude children only", self.text)
-        self.assertIn("fix the setup", self.text)
-        self.assertIn("use `--kind claude`", self.text)
+    def test_codex_children_allowed_in_a_standard_project(self):
+        self.assertNotIn("start Claude children only", self.text)
+        self.assertNotIn("use `--kind claude`", self.text)
+        self.assertNotIn("fix the setup", self.text)
         self.assertNotIn("trusted them in Codex's `/hooks`", self.text)
+        self.assertIn("--no-daemon", self.text)
 
     def test_startup_prompt_is_a_preflight_stop(self):
         for text in ("stops at startup", "folder-trust prompt", "update prompt", "agent_not_ready"):
             self.assertIn(text, self.text)
+
+    # codex-children-standard-guard slice 3
+
+    def test_codex_canary(self):
+        for text in ("canary", ".canary.prompt", ".canary.path", "not in this slice's Owns list"):
+            self.assertIn(text, self.text)
+        self.assertIn("A canary that got through is a stop", self.text)
+
+    def test_codex_hook_review_is_a_hold_the_lead_never_answers(self):
+        self.assertIn("hook review", self.text)
+        self.assertIn("The lead never approves it and sends no keys to the tab", self.text)
+        self.assertIn("A rejected hook or a closed tab is a stop", self.text)
+
+    def test_lead_branches_and_commits_for_every_codex_child(self):
+        self.assertIn("For every Codex child", self.text)
+        self.assertIn("the lead branches before launch and commits after", self.text)
+        self.assertIn("herdr agent wait <slug>-s<N>", self.text)
+
+    def test_codex_fix_round_per_slice_branch(self):
+        self.assertIn("fix-N-slice-K", self.text)
+        self.assertIn("git rebase --update-refs --onto", self.text)
+        self.assertIn("A rebase conflict is a stop", self.text)
+        self.assertIn("counts rounds, not children", self.text)
+
+    def test_quota_hand_off_to_codex_everywhere(self):
+        self.assertIn("On a quota limit, hand the slice to Codex", " ".join(self.text.split()))
+        self.assertNotIn("a quota limit is a stop", self.text)
+        self.assertNotIn("where the launcher refuses Codex", self.text)
+
+    def test_codex_shell_writes_are_a_known_limit(self):
+        for text in (self.text, ARCHITECTURE.read_text()):
+            self.assertIn("apply_patch", text)
+
+    def test_architecture_no_longer_excludes_codex(self):
+        text = ARCHITECTURE.read_text()
+        self.assertNotIn("Codex children aren't started there yet", text)
+        self.assertIn("--no-daemon", text)
+
+    # codex-children-standard-guard review round 1 (fix 1)
+
+    def test_codex_fix_child_rulings_go_in_the_design(self):
+        codex_fix = self.text.split("**Codex fix child**", 1)[1].split("## ", 1)[0]
+        self.assertIn("Ruling (fix N)", codex_fix)
+
+    def test_lead_stages_only_owns_for_a_codex_child(self):
+        # Review round 2 replaced round 1's pathspec staging with the launcher's path check.
+        self.assertNotIn("add -A", self.text)
+        self.assertNotIn(":(glob)", self.text)
+        self.assertIn("--owns-check", self.text)
+        self.assertIn("--owns-sha256 <.owns_sha256>", self.text)
+        self.assertIn("add -- <.paths_sh>", self.text)
+        self.assertIn("outside Owns", self.text)
+
+    def test_stop_catches_shell_writes(self):
+        for text in (self.text, ARCHITECTURE.read_text()):
+            self.assertNotIn("not its shell writes", text)
+            self.assertNotIn("and so are Codex's shell writes", text)
+            self.assertIn("integrity", text)
+        self.assertIn("approve all of the guard's hooks", self.text)
+
+    def test_waits_on_a_codex_child_without_until_idle(self):
+        self.assertNotIn("--until idle", self.text)
+        self.assertIn("blocked", self.text)
+
+    def test_hook_review_waits_for_the_users_word(self):
+        self.assertIn("word in chat", self.text)
+
+    def test_existing_slice_branch_is_reused(self):
+        self.assertIn("If the slice's branch already exists", self.text)
+
+    def test_fix_rebase_moves_other_branches(self):
+        self.assertIn("a tag, not a branch", self.text)
+
+    def test_canary_prompt_sent_pre_quoted(self):
+        self.assertIn(".canary.prompt_sh", self.text)
+        self.assertNotIn("shell-quoted>", self.text)
+
+    # codex-children-standard-guard review round 2 (fix 2)
+
+    def test_slice_prompt_is_sent_with_wait(self):
+        self.assertEqual(self.text.count("'/implement <item folder> slice N' --wait"), 1)
+        self.assertEqual(self.text.count("'$implement <item folder> slice N' --wait"), 1)
+        self.assertNotIn("'/implement <item folder> slice N'\n", self.text)
+        self.assertNotIn("'$implement <item folder> slice N'\n", self.text)
+
+    def test_codex_branch_names_its_base_for_slice_1(self):
+        self.assertIn("<previous slice's branch, or the default branch for slice 1>", self.text)
+
+    def test_launch_prints_owns_sha256(self):
+        self.assertIn("`owns_sha256`", self.text)
+
+    def test_owns_check_in_the_codex_fix_round(self):
+        fix = self.text.split("## Fix", 1)[1]
+        self.assertIn("--name fix-N-slice-K", fix)
+        self.assertNotIn("porcelain", fix)
+
+    def test_stop_check_runs_outside_the_sandbox_is_a_known_limit(self):
+        self.assertIn("the guard's Stop check runs outside Codex's sandbox, with the user's permissions",
+                      " ".join(self.text.split()))
+
+    def test_architecture_names_the_owns_check(self):
+        text = ARCHITECTURE.read_text()
+        self.assertIn("--owns-check", text)
+        self.assertNotIn("stages only Owns", text)
+
+    # codex-children-standard-guard review round 3 (fix 3)
+
+    def test_lead_stages_with_literal_pathspecs(self):
+        # A checked path such as src/* or :docs/x is a pathspec to plain git add (round 3, For you 1).
+        self.assertEqual(self.text.count("git --literal-pathspecs -C <.root> add -- <.paths_sh>"), 2)
+        self.assertNotIn("git -C <.root> add", self.text)
+        launcher = LAUNCHER.read_text()
+        self.assertIn("git --literal-pathspecs -C <root> add -- <paths_sh>", launcher)
+        self.assertNotIn("git -C <root> add", launcher)
+
+    def test_item_folder_rewrites_are_a_known_limit(self):
+        limits = " ".join(self.text.split("Known limits under that line", 1)[1].split("\n\n", 1)[0].split())
+        self.assertIn("`design.html`", limits)
+        self.assertIn("review files", limits)
+
+    def test_check_can_write_git(self):
+        # The child's tools can't write .git; the check runs its code with the user's permissions (For you 4).
+        flat = " ".join(self.text.split())
+        self.assertNotIn("The child never touches `.git`", flat)
+        self.assertIn("can write `.git`", flat)
+        launcher = " ".join(LAUNCHER.read_text().split())
+        self.assertNotIn(".git read-only,", launcher)
+        self.assertNotIn("keeps .git read-only.", launcher)
+        self.assertIn("which can write .git", launcher)
+
+    def test_owns_check_matcher_named_as_python(self):
+        flat = " ".join(self.text.split())
+        self.assertNotIn("the guard's `full_match` rule", flat)
+        self.assertIn("Python's `full_match`, at least as strict as the guard's `matchesGlob` on the cases checked",
+                      flat)
+        self.assertNotIn("the guard's rule", " ".join(LAUNCHER.read_text().split()))
+
+    # codex-children-standard-guard Gate 2 (fix 4)
+
+    def test_codex_children_are_prompted_with_dollar_implement(self):
+        # Codex 0.175.0: "/implement" is an unrecognized command; "$implement" is its skill mention.
+        claude_block = self.text.split("build the herdr arguments:", 1)[1].split("For a Codex child the loop", 1)[0]
+        self.assertIn("herdr agent prompt <slug>-s<N> '/implement <item folder> slice N' --wait", claude_block)
+        self.assertNotIn("$implement", claude_block)
+        codex_block = self.text.split("For a Codex child the loop", 1)[1].split("```", 2)[1]
+        self.assertIn("herdr agent prompt <slug>-s<N> '$implement <item folder> slice N' --wait", codex_block)
+        self.assertNotIn("/implement", codex_block)
+        fix = self.text.split("## Fix", 1)[1]
+        self.assertIn("`$implement <item folder> fix-N-slice-K <review file>`", fix)
+        self.assertNotIn("/implement <item folder> fix-N-slice-K", self.text)
+        # Claude's fix child keeps /implement.
+        self.assertIn("`/implement <item folder> fix-N <review file>` and nothing else", fix)
+        flat = " ".join(self.text.split())
+        self.assertIn("Prompt the child with `/implement <item folder> slice N` (a Codex child:"
+                      " `$implement <item folder> slice N`", flat)
 
 
 if __name__ == "__main__":

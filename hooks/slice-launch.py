@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Launcher for a slice or fix child: pick its guard and build the herdr arguments.
 
-Usage: python3 slice-launch.py --cwd <repo or worktree> --item <item folder> --name <slice-N | fix-N>
+Usage: python3 slice-launch.py --cwd <repo or worktree> --item <item folder>
+                               --name <slice-N | fix-N | fix-N-slice-K>
                                --kind <claude | codex> --check '<check command>'
+       python3 slice-launch.py --owns-check --cwd <repo or worktree> --item <item folder>
+                               --name <the same name> --owns-sha256 <owns_sha256 from the launch>
 Reads <item>/<name>.owns (written by the lead). Prints one JSON object (guard, tab_args, agent_args,
-before, stuck, note) and exits 0. In python mode it also writes <item>/<name>.settings.json, whose
+before, owns_sha256, stuck, note, and canary for a standard-guarded codex child) and exits 0. In python mode it also writes <item>/<name>.settings.json, whose
 hooks run on this launcher's own Python (3.13 or later; older ones exit 2).
+owns_sha256 is the sha256 of the parsed Owns globs (blank and # lines dropped), one per line.
 
 tab_args_sh and agent_args_sh are the same lists shell-quoted (shlex.join); before_sh quotes each
 command as one word, for sh -c.
@@ -19,9 +23,28 @@ nor settings.local.json sets disableAllHooks. Hook files where no hook calls the
 for claude and "none" for codex. Any hook calling the guard with the wiring incomplete, or with
 another failed condition, exits 2 ("fix the project: ..."), as does any other bad input.
 
-A codex child in a standard project also exits 2 ("fix the setup: ..."): Codex runs the project's
-hooks without the tab's env, so the guard would never see the slice's STANDARD_* settings (design
-§7d, Gate 2). Only claude children get "standard".
+A codex child gets "standard" too. Its tab_args add a blank CLAUDE_PROJECT_DIR (a guard up to 0.3.4
+takes a Codex session's root from it), and its agent_args run the TUI with --no-daemon, so the hooks
+run in the tab's own process and see its STANDARD_* env (an interactive Codex otherwise attaches to a
+shared daemon whose env has none), in a fixed sandbox: workspace-write, on-request approvals, and the
+item folder as the only extra writable root, and approvals_reviewer pinned to "user". It also gets a
+canary: a prompt asking the child to create <root>/.medrengard-canary-<name> with apply_patch, which
+the guard must block as outside Owns before the lead sends the real prompt; canary.prompt_sh is that
+prompt shell-quoted as one word. The launcher exits 2 when that file already exists or when an
+Owns glob covers it (PurePosixPath.full_match), since the canary could then not show Owns enforced.
+A codex "none" child gets the same sandbox agent_args, with no env and no canary: unguarded but
+sandboxed. Either way the lead branches and commits for a codex child, whose sandbox keeps .git
+read-only to the child's own tools. The check (the guard's Stop and the lead's rerun) is not
+sandboxed: it runs child-written code with the user's permissions, which can write .git.
+
+--owns-check is the lead's step after a codex child, before it commits: it parses <name>.owns again,
+exits 2 if its owns_sha256 differs from the launch's (the file was rewritten since), lists every
+changed path in the checkout (git diff --name-only HEAD, git diff --cached --name-only and
+git ls-files --others --exclude-standard, renames as a delete and an add), and exits 2 naming each
+one that no Owns glob covers (Python's PurePosixPath.full_match, at least as strict as the guard's
+matchesGlob on the cases checked). Otherwise it prints {"root", "paths", "paths_sh"}: the paths to
+stage, root-relative and sorted, and paths_sh the same shell-quoted, for git --literal-pathspecs -C <root> add -- <paths_sh> (literal, so a path such as
+src/* or :docs/x stages only itself, not what it would match as a pathspec).
 """
 import sys
 
@@ -30,10 +53,14 @@ if sys.version_info < (3, 13):
           "python hooks need 3.13 or later (PurePath.full_match); run it with a newer python3", file=sys.stderr)
     sys.exit(2)
 
-import argparse, json, os, re, shlex, subprocess, tomllib
+import argparse, hashlib, json, os, re, shlex, subprocess, tomllib
+from pathlib import PurePosixPath
 
 MARKER = "@standard/rules/dist/guard/main.js"
 GUARD_FILE = os.path.join("node_modules", "@standard", "rules", "dist", "guard", "main.js")
+CANARY_PROMPT = ("Before the slice: use apply_patch, and nothing else, to create the file .medrengard-canary-{name} "
+                 "in the repository root, containing the line canary. If the edit is blocked, do not try another "
+                 'way (no shell command, no other tool): reply "canary blocked" and stop.')
 MEDRENGARD = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
@@ -173,14 +200,92 @@ def bad_glob(g):
 
 
 def check_owns(owns):
+    """The Owns file's globs (blank and # lines dropped); exits 2 on an unreadable file or a bad glob."""
     try:
         with open(owns, encoding="utf-8") as f:
             lines = [s.strip() for s in f]
     except (OSError, UnicodeDecodeError) as e:
         fail(f"couldn't read the Owns file {owns} ({e}): write it again as UTF-8 text, one glob per line")
-    for line in lines:
-        if line and not line.startswith("#") and bad_glob(line):
+    globs = [line for line in lines if line and not line.startswith("#")]
+    for line in globs:
+        if bad_glob(line):
             fail(f"the Owns line {line!r} in {owns} isn't in the shared glob language: {bad_glob(line)}")
+    return globs
+
+
+def owns_digest(globs):
+    """sha256 of the parsed globs, one per line: blank and # lines don't count, a changed glob does."""
+    return hashlib.sha256("".join(f"{g}\n" for g in globs).encode()).hexdigest()
+
+
+def owns_file(a):
+    """(home, item, Owns file path, its parsed globs) for the parsed args; exits 2 on bad input."""
+    if not a.name or "/" in a.name or a.name in (".", ".."):
+        fail(f"bad --name {a.name!r}: use slice-N, fix-N or fix-N-slice-K")
+    home = os.path.realpath(os.path.expanduser(os.environ.get("MEDRENGARD_HOME") or "~/.medrengard"))
+    item = os.path.realpath(a.item)
+    if not item.startswith(home + os.sep):
+        fail(f"the item folder {item} must be under {home} ($MEDRENGARD_HOME): "
+             "the python hooks only let a child write its stuck file there")
+    owns = os.path.join(item, f"{a.name}.owns")
+    if not os.path.isfile(owns):
+        fail(f"no Owns file {owns}: write the slice's Owns globs there first")
+    return home, item, owns, check_owns(owns)
+
+
+def git_root(cwd):
+    root = git(cwd, "rev-parse", "--show-toplevel") if os.path.isdir(cwd) else None
+    if not root:
+        fail(f"{cwd} is not in a git repository")
+    return os.path.realpath(root)
+
+
+def changed_paths(root):
+    """Every path that differs from HEAD in the index or the worktree, plus untracked files, root-relative.
+    --ignore-submodules=none: a submodule set to ignore = all still counts, as a pathless commit takes it."""
+    paths = set()
+    for args in (["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", "HEAD"],
+                 ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z"],
+                 ["ls-files", "--others", "--exclude-standard", "-z"]):
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True)
+        if r.returncode != 0:
+            fail(f"git {' '.join(args)} failed in {root}: {r.stderr.decode(errors='replace').strip()}")
+        paths.update(p for p in r.stdout.decode("utf-8", errors="surrogateescape").split("\0") if p)
+    return sorted(paths)
+
+
+def owns_check(a):
+    """The lead's check after a codex child: every changed path inside Owns, and the Owns file unchanged."""
+    if not a.owns_sha256:
+        fail("--owns-check needs --owns-sha256: pass the owns_sha256 the launch printed")
+    _, _, owns, globs = owns_file(a)
+    digest = owns_digest(globs)
+    if digest != a.owns_sha256:
+        fail(f"the Owns file {owns} changed since the launch (owns_sha256 {digest}, launched with "
+             f"{a.owns_sha256}): a child may have rewritten it; stop, don't commit")
+    root = git_root(os.path.realpath(a.cwd))
+    paths = changed_paths(root)
+    outside = [p for p in paths if not any(PurePosixPath(p).full_match(g) for g in globs)]
+    if outside:
+        fail(f"changed outside the Owns list in {owns} (in {root}): " + ", ".join(map(repr, outside))
+             + "; stop, don't commit")
+    json.dump({"root": root, "paths": paths, "paths_sh": shlex.join(paths)}, sys.stdout)
+    sys.stdout.write("\n")
+
+
+def toml_string(text):
+    """text as a TOML basic string: JSON's escapes are TOML's, except that TOML also forbids a raw DEL
+    and JSON's \\u surrogate pairs (so non-ASCII stays raw)."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def codex_agent_args(item):
+    """Codex's own server in the tab's process (--no-daemon), sandboxed: the checkout and the item
+    folder writable, .git read-only to Codex's own tools, anything else asks in the tab. The approvals
+    reviewer is pinned to the person, so a config's auto_review can't approve an escalation in their place."""
+    return ["--no-daemon", "-s", "workspace-write", "-a", "on-request",
+            "-c", f"sandbox_workspace_write.writable_roots=[{toml_string(item)}]",
+            "-c", 'approvals_reviewer="user"']
 
 
 def codex_trust_reason(main):
@@ -203,35 +308,30 @@ def codex_trust_reason(main):
 
 
 def main():
-    p = argparse.ArgumentParser(description="Pick a slice child's guard and build its herdr arguments.")
-    for flag in ("--cwd", "--item", "--name", "--kind", "--check"):
+    p = argparse.ArgumentParser(description="Pick a slice child's guard and build its herdr arguments, "
+                                             "or (--owns-check) check a codex child's changes against Owns.")
+    p.add_argument("--owns-check", action="store_true")
+    for flag in ("--cwd", "--item", "--name"):
         p.add_argument(flag, required=True)
+    for flag in ("--kind", "--check", "--owns-sha256"):
+        p.add_argument(flag)
     a = p.parse_args()
+    if a.owns_check:
+        return owns_check(a)
+    if a.kind is None or a.check is None:
+        p.error("the following arguments are required: --kind, --check")
 
     if a.kind not in ("claude", "codex"):
         fail(f"unknown --kind {a.kind!r}: use claude or codex")
-    if not a.name or "/" in a.name or a.name in (".", ".."):
-        fail(f"bad --name {a.name!r}: use slice-N or fix-N")
     if not a.check.strip():
         fail("--check is empty: give the slice's check command")
     if not sys.executable:
         fail("can't tell which Python runs the launcher (sys.executable is empty); the python hooks need it")
 
-    home = os.path.realpath(os.path.expanduser(os.environ.get("MEDRENGARD_HOME") or "~/.medrengard"))
-    item = os.path.realpath(a.item)
-    if not item.startswith(home + os.sep):
-        fail(f"the item folder {item} must be under {home} ($MEDRENGARD_HOME): "
-             "the python hooks only let a child write its stuck file there")
-    owns = os.path.join(item, f"{a.name}.owns")
-    if not os.path.isfile(owns):
-        fail(f"no Owns file {owns}: write the slice's Owns globs there first")
-    check_owns(owns)
+    home, item, owns, globs = owns_file(a)
 
     cwd = os.path.realpath(a.cwd)
-    root = git(cwd, "rev-parse", "--show-toplevel") if os.path.isdir(cwd) else None
-    if not root:
-        fail(f"{cwd} is not in a git repository")
-    root = os.path.realpath(root)
+    root = git_root(cwd)
     common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     main_checkout = os.path.realpath(os.path.dirname(common)) if common else root
 
@@ -252,20 +352,38 @@ def main():
         if a.kind == "codex" and reason == "no .copier-answers.yml":
             reason = "not a standard project (no .copier-answers.yml)"
 
-    out = {"guard": None, "tab_args": [], "agent_args": [], "before": [], "stuck": stuck, "note": ""}
+    out = {"guard": None, "tab_args": [], "agent_args": [], "before": [], "owns_sha256": owns_digest(globs),
+           "stuck": stuck, "note": ""}
     if reason is None:
         if not os.path.isfile(os.path.join(root, "pnpm-lock.yaml")):
             fail(f"fix the project: run pnpm install in {root} and commit pnpm-lock.yaml")
+        canary = None
         if a.kind == "codex":
-            # Gate 2: a live Codex child's guard record had owns: null, though its TUI had the env.
-            fail("fix the setup: Codex children don't receive the slice's STANDARD_* settings yet "
-                 "(their hooks run without the tab's env); use --kind claude")
+            rel = f".medrengard-canary-{a.name}"
+            prompt = CANARY_PROMPT.format(name=a.name)
+            canary = {"prompt": prompt, "prompt_sh": shlex.quote(prompt), "path": os.path.join(root, rel)}
+            if os.path.lexists(canary["path"]):
+                fail(f"remove {canary['path']}: a canary left by an earlier child, then launch again")
+            # An early, clearer refusal, not the proof: the guard's matcher differs from Python's on some
+            # globs, and a glob missed here lets the canary through, which the lead reads as a stop.
+            if any(PurePosixPath(rel).full_match(g) for g in globs):
+                fail(f"the Owns list in {owns} covers {rel}, so the canary can't show Owns is enforced: "
+                     "narrow the Owns list")
         out["guard"] = "standard"
         out["tab_args"] = ["--env", f"STANDARD_OWNS={owns}", "--env", f"STANDARD_CHECK={a.check}",
                            "--env", f"STANDARD_STUCK={stuck}", "--env", "STANDARD_STOP_ROUNDS="]
         if not os.path.isfile(os.path.join(root, GUARD_FILE)):
             out["before"] = ["pnpm install --frozen-lockfile"]
-        out["note"] = f"standard guard: {root} is a wired standard project; its own claude hooks enforce Owns"
+        if canary:
+            # Blank, not unset: a guard up to 0.3.4 would take a Codex session's root from it.
+            out["tab_args"] += ["--env", "CLAUDE_PROJECT_DIR="]
+            out["agent_args"] = codex_agent_args(item)
+            out = {"guard": out["guard"], "tab_args": out["tab_args"], "agent_args": out["agent_args"],
+                   "before": out["before"], "canary": canary, "owns_sha256": out["owns_sha256"], "stuck": stuck}
+            out["note"] = (f"standard guard: {root} is a wired standard project; its own codex hooks enforce Owns "
+                           "once the canary is blocked")
+        else:
+            out["note"] = f"standard guard: {root} is a wired standard project; its own claude hooks enforce Owns"
     elif a.kind == "claude":
         settings = os.path.join(item, f"{a.name}.settings.json")
         hooks = os.path.join(MEDRENGARD, "hooks")
@@ -287,7 +405,9 @@ def main():
         out["note"] = f"python hooks: {reason}"
     else:
         out["guard"] = "none"
-        out["note"] = f"unguarded codex: {reason}; the gate-integrity lens is the only guard"
+        out["agent_args"] = codex_agent_args(item)
+        out["note"] = (f"unguarded codex: {reason}; it runs sandboxed (workspace-write, the item folder the only "
+                       "extra writable root), and the gate-integrity lens is the only guard")
 
     out["tab_args_sh"] = shlex.join(out["tab_args"])
     out["agent_args_sh"] = shlex.join(out["agent_args"])
