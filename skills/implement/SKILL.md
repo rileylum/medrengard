@@ -168,7 +168,10 @@ the lead branches before launch and commits after:
   canary left), then wait with a bare `herdr agent wait <slug>-s<N>`, which returns on idle, done
   or blocked. Blocked means a sandbox approval is waiting in the tab: tell the user the tab's label
   and wait again.
-- Rerun the slice's check, then run the launcher's Owns check: `--owns-check` with the same
+- Rerun the slice's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`, on one shell line, so
+  the unset covers every command of a compound check. Your rerun is the check's full run: it runs
+  outside the sandbox, so it runs the tests the child's sandbox skipped or failed for the network.
+  If it fails, write stuck.md with its output and stop: no commit. Then run the launcher's Owns check: `--owns-check` with the same
   `--cwd`, `--item` and `--name` and `--owns-sha256 <.owns_sha256>` from the launch. It parses
   `<name>.owns` again (blank and `#` lines dropped), lists every changed path (`git diff --name-only
   HEAD`, `git diff --cached --name-only`, `git ls-files --others --exclude-standard`; staged entries
@@ -271,6 +274,13 @@ manual checks waiting, rulings made, each child's guard note, and any `stuck*.md
 sandbox keeps `.git` read-only to its tools): skip steps 2 and 7, tick the checks you saw pass, leave
 the slice's ✅ and SHA to the lead, and put a conventional commit message in your report instead of a SHA.
 
+**The network, for every Codex child** (slice and fix child alike). Your sandbox has no network,
+loopback included: a test that listens on or connects to localhost fails (EPERM) or is skipped
+(CODEX_SANDBOX_NETWORK_DISABLED=1). Never ask to run a check outside the sandbox for that. Tick a
+check that passed in the sandbox; in your report, name the tests it skipped or that failed only for
+the network. A failure only for the network is not one to fix or to stop for. The lead reruns the
+check outside the sandbox before committing.
+
 ## Fix
 
 Input: the review's confirmed findings, and the user's rulings on its *For you* items.
@@ -291,7 +301,9 @@ lowest branch first, for each affected slice K:
    `--name fix-N-slice-K`; the stuck file and canary follow the name.
 3. Start the child as for a Codex slice (hook review, canary) and prompt it with
    `$implement <item folder> fix-N-slice-K <review file>`, with `--wait`.
-4. When the wait returns (blocked: name the tab and wait again), rerun slice K's check, run the Owns
+4. When the wait returns (blocked: name the tab and wait again), rerun slice K's check as
+   `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>` (the full run, as for a slice: a failure is a stop,
+   no commit), run the Owns
    check with `--name fix-N-slice-K` and stage the paths it printed as for a slice, and commit on top
    of slice K with the child's message.
 5. Unless K is the top slice, carry the stack:
@@ -309,7 +321,8 @@ commit on top, and carry the stack with `git rebase --update-refs`. Rulings go i
 `Ruling (fix N): …`. If you stop, write `stuck-fix-N.md`. Report to the lead in five lines or fewer.
 
 **Codex fix child** (`fix-N-slice-K <review file>`): fix only slice K's findings, on the branch the
-lead checked out, with no git writes; rerun slice K's checks, write `stuck-fix-N-slice-K.md` if you
+lead checked out, with no git writes; rerun slice K's checks in the sandbox (no network, as for a
+Codex slice child: never ask to escalate for it), write `stuck-fix-N-slice-K.md` if you
 stop, and put a commit message in your report for the lead. Rulings go in `design.html` as
 `Ruling (fix N): …`.
 

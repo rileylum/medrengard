@@ -5,6 +5,7 @@ import unittest
 
 SKILL = pathlib.Path(__file__).resolve().parent.parent / "skills" / "implement" / "SKILL.md"
 ARCHITECTURE = pathlib.Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
+README = pathlib.Path(__file__).resolve().parent.parent / "docs" / "README.md"
 LAUNCHER = pathlib.Path(__file__).resolve().parent.parent / "hooks" / "slice-launch.py"
 
 
@@ -234,6 +235,38 @@ class ImplementSkillText(unittest.TestCase):
         flat = " ".join(self.text.split())
         self.assertIn("Prompt the child with `/implement <item folder> slice N` (a Codex child:"
                       " `$implement <item folder> slice N`", flat)
+
+    def test_codex_children_do_not_escalate_for_the_network(self):
+        # The sandbox denies every socket, loopback included; the lead's rerun outside it is the full run.
+        flat = " ".join(self.text.split())
+        for phrase in (
+            "Your sandbox has no network, loopback included",
+            "CODEX_SANDBOX_NETWORK_DISABLED=1",
+            "Never ask to run a check outside the sandbox for that",
+            "name the tests it skipped or that failed only for the network",
+            "Your rerun is the check's full run",
+            "If it fails, write stuck.md with its output and stop: no commit",
+            "A failure only for the network is not one to fix or to stop for.",
+        ):
+            self.assertIn(phrase, flat)
+        # The lead's rerun unsets the variable in its shell, so every command of a compound check
+        # (`pnpm check && pnpm test`) runs without it; `env -u` covered only the first command.
+        self.assertIn("Rerun the slice's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`", flat)
+        self.assertNotIn("env -u CODEX_SANDBOX_NETWORK_DISABLED", flat)
+        self.assertNotIn("fail loudly", flat)
+        # The child text applies to Codex fix children too, and fix step 4's rerun is the full run.
+        fix = " ".join(self.text.split("## Fix", 1)[1].split("## `stuck.md`", 1)[0].split())
+        self.assertIn("full run", fix)
+        self.assertIn("rerun slice K's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`", fix)
+        self.assertIn("network", fix.split("**Codex fix child**", 1)[1])
+
+
+class Docs(unittest.TestCase):
+    def test_readme_no_longer_says_codex_children_are_refused(self):
+        self.assertNotIn("refuse Codex children", " ".join(README.read_text().split()))
+
+    def test_architecture_names_the_sandbox_network_variable(self):
+        self.assertIn("CODEX_SANDBOX_NETWORK_DISABLED", ARCHITECTURE.read_text())
 
 
 if __name__ == "__main__":
