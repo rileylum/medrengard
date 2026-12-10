@@ -34,15 +34,17 @@ prompt shell-quoted as one word. The launcher exits 2 when that file already exi
 Owns glob covers it (PurePosixPath.full_match), since the canary could then not show Owns enforced.
 A codex "none" child gets the same sandbox agent_args, with no env and no canary: unguarded but
 sandboxed. Either way the lead branches and commits for a codex child, whose sandbox keeps .git
-read-only.
+read-only to the child's own tools. The check (the guard's Stop and the lead's rerun) is not
+sandboxed: it runs child-written code with the user's permissions, which can write .git.
 
 --owns-check is the lead's step after a codex child, before it commits: it parses <name>.owns again,
 exits 2 if its owns_sha256 differs from the launch's (the file was rewritten since), lists every
 changed path in the checkout (git diff --name-only HEAD, git diff --cached --name-only and
 git ls-files --others --exclude-standard, renames as a delete and an add), and exits 2 naming each
-one that no Owns glob covers (PurePosixPath.full_match, the guard's rule). Otherwise it prints
-{"root", "paths", "paths_sh"}: the paths to stage, root-relative and sorted, and paths_sh the same
-shell-quoted, for git -C <root> add -- <paths_sh>.
+one that no Owns glob covers (Python's PurePosixPath.full_match, at least as strict as the guard's
+matchesGlob on the cases checked). Otherwise it prints {"root", "paths", "paths_sh"}: the paths to
+stage, root-relative and sorted, and paths_sh the same shell-quoted, for git --literal-pathspecs -C <root> add -- <paths_sh> (literal, so a path such as
+src/* or :docs/x stages only itself, not what it would match as a pathspec).
 """
 import sys
 
@@ -239,10 +241,11 @@ def git_root(cwd):
 
 
 def changed_paths(root):
-    """Every path that differs from HEAD in the index or the worktree, plus untracked files, root-relative."""
+    """Every path that differs from HEAD in the index or the worktree, plus untracked files, root-relative.
+    --ignore-submodules=none: a submodule set to ignore = all still counts, as a pathless commit takes it."""
     paths = set()
-    for args in (["diff", "--name-only", "--no-renames", "-z", "HEAD"],
-                 ["diff", "--cached", "--name-only", "--no-renames", "-z"],
+    for args in (["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", "HEAD"],
+                 ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z"],
                  ["ls-files", "--others", "--exclude-standard", "-z"]):
         r = subprocess.run(["git", "-C", root, *args], capture_output=True)
         if r.returncode != 0:
@@ -278,8 +281,8 @@ def toml_string(text):
 
 def codex_agent_args(item):
     """Codex's own server in the tab's process (--no-daemon), sandboxed: the checkout and the item
-    folder writable, .git read-only, anything else asks in the tab. The approvals reviewer is pinned to
-    the person, so a config's auto_review can't approve an escalation in their place."""
+    folder writable, .git read-only to Codex's own tools, anything else asks in the tab. The approvals
+    reviewer is pinned to the person, so a config's auto_review can't approve an escalation in their place."""
     return ["--no-daemon", "-s", "workspace-write", "-a", "on-request",
             "-c", f"sandbox_workspace_write.writable_roots=[{toml_string(item)}]",
             "-c", 'approvals_reviewer="user"']

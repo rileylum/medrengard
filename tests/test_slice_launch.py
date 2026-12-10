@@ -615,7 +615,7 @@ class OwnsCheckTest(LaunchFixture, unittest.TestCase):
         self.assertEqual(out["root"], str(self.repo))
         self.assertEqual(shlex.split(out["paths_sh"]), out["paths"])
         # The lead's next step stages exactly these: nothing is left unstaged or untracked.
-        fixtures.git(self.repo, "add", "--", *shlex.split(out["paths_sh"]))
+        fixtures.git(self.repo, "--literal-pathspecs", "add", "--", *shlex.split(out["paths_sh"]))
         status = subprocess.run(["git", "-C", str(self.repo), "status", "--porcelain"], capture_output=True,
                                 text=True, env=fixtures.GIT_ENV).stdout.splitlines()
         self.assertEqual(sorted(status), ['A  "src/new file.py"', "D  src/b.py", "M  src/a.py"])
@@ -677,6 +677,30 @@ class OwnsCheckTest(LaunchFixture, unittest.TestCase):
         self.assertEqual(self.passed(sha)["paths"], ["src/b.py", "src/c.py"])
         fixtures.git(self.repo, "mv", "docs/x.md", "src/x.py")
         self.assert_error(self.check(sha), "'docs/x.md'")
+
+    def add_ignored_submodule(self):
+        """A nested repo committed as gitlink sub, with submodule.sub.ignore = all in .gitmodules."""
+        sub = self.repo / "sub"
+        sub.mkdir()
+        fixtures.git(sub, "init", "-q", "-b", "main")
+        fixtures.git(sub, "commit", "-q", "--allow-empty", "-m", "one")
+        (self.repo / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n')
+        fixtures.git(self.repo, "add", ".gitmodules", "sub")
+        fixtures.git(self.repo, "commit", "-q", "-m", "sub")
+        fixtures.git(sub, "commit", "-q", "--allow-empty", "-m", "two")
+        return sub
+
+    def test_submodule_change_counts_when_ignore_is_all(self):
+        # git diff hides a gitlink change under submodule.<name>.ignore = all, but a pathless git commit
+        # takes a staged one (review round 3, For you 2).
+        self.write_owns("src/*.py\n")
+        sha = self.sha_at_launch()
+        sub = self.add_ignored_submodule()
+        self.assert_error(self.check(sha), "'sub'")              # moved in the worktree, not staged
+        head = subprocess.run(["git", "-C", str(sub), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              env=fixtures.GIT_ENV).stdout.strip()
+        fixtures.git(self.repo, "update-index", "--cacheinfo", f"160000,{head},sub")
+        self.assert_error(self.check(sha), "'sub'")              # staged, as a Claude child's bump on a hand-off
 
     def test_launch_json_has_owns_sha256_for_every_guard(self):
         self.write_owns("src/*.py\n# note\n")
