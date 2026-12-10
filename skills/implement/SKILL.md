@@ -256,8 +256,12 @@ manual checks waiting, rulings made, each child's guard note, and any `stuck*.md
 5. **Everything else is yours to decide.** Record each non-obvious call in `design.html`'s
    *Rulings* list (create it after *Outline* if missing):
    `Ruling (slice N): <what> — <why> — <cost if wrong>`. These become the packet's drift section.
-6. Run the slice's automated checks. Tick a check in the outline only when you've seen it pass;
-   fix failures first. Leave manual checks unticked.
+6. While you build, run only the tests your change touches: the test files you edit and those
+   over the code you change, as the project's runner names them (`cargo test --test <file>`,
+   `pnpm vitest run <file>`). Run the slice's full automated checks once, before committing; a slow
+   suite is no reason to skip that run, and the guard runs the check again before you stop. Tick a
+   check in the outline only when you've seen it pass; fix failures first. Leave manual checks
+   unticked.
 7. Commit (conventional commit) once the checks pass. If an earlier slice's branch changed, carry
    the stack along with `git rebase --update-refs`.
 8. Mark the slice ✅ in the outline (heading and overview item) and report to the lead in five
@@ -299,10 +303,10 @@ lowest branch first, for each affected slice K:
 "At most 2 rounds" counts rounds, not children. Claude fix rounds are unchanged.
 
 **Fix child** (`fix-N <review file>`): you build the round; no one else will. Read the documents as
-a slice does, then the review file. Fix each item on the affected slice's branch, rerun that
-slice's checks, commit on top, and carry the stack with `git rebase --update-refs`. Rulings go in
-`design.html` as `Ruling (fix N): …`. If you stop, write `stuck-fix-N.md`. Report to the lead in
-five lines or fewer.
+a slice does, then the review file. Fix each item on the affected slice's branch, running only the
+tests it touches while you work (as step 6 of a slice says), then that slice's full checks once,
+commit on top, and carry the stack with `git rebase --update-refs`. Rulings go in `design.html` as
+`Ruling (fix N): …`. If you stop, write `stuck-fix-N.md`. Report to the lead in five lines or fewer.
 
 **Codex fix child** (`fix-N-slice-K <review file>`): fix only slice K's findings, on the branch the
 lead checked out, with no git writes; rerun slice K's checks, write `stuck-fix-N-slice-K.md` if you

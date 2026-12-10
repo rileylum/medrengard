@@ -16,6 +16,11 @@ class ImplementSkillText(unittest.TestCase):
     def test_mentions_the_launcher(self):
         self.assertIn("slice-launch.py", self.text)
 
+    def test_children_iterate_on_targeted_tests_and_run_the_full_check_once(self):
+        self.assertIn("run only the tests your change touches", self.text)
+        self.assertIn("full automated checks once, before committing", self.text)
+        self.assertIn("then that slice's full checks once", self.text)
+
     def test_mentions_per_name_stuck_files(self):
         self.assertIn("stuck-", self.text)
 
