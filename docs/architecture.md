@@ -148,7 +148,11 @@ The slice guards keep honest children on their slice; deliberate tampering throu
 scope, as in the standard. The guard's PreToolUse sees Codex's `apply_patch` but no shell write; its
 Stop hook's integrity check catches shell writes, and before committing a Codex child's work the lead
 checks every changed path against Owns (`slice-launch.py --owns-check`), which also refuses a `.owns`
-rewritten since the launch. The Stop check itself runs outside Codex's sandbox. A child can still plant files that change later launches, or edit medrengard's
+rewritten since the launch. The Stop check itself runs outside Codex's sandbox.
+Codex children run their check in a sandbox with no network, loopback included; it sets
+`CODEX_SANDBOX_NETWORK_DISABLED=1` for their commands, and in standard projects the socket tests skip
+on it there. The full run, socket tests included, is the guard's Stop and the lead's rerun on the
+host, which must pass before the lead commits; children never ask to escalate for the network. A child can still plant files that change later launches, or edit medrengard's
 own hooks, so children never run in a bypass permission mode.
 No periodic clean-up pass (user's call).
 

@@ -14,9 +14,9 @@ disagree, these docs win.
 - `../skills/<name>/SKILL.md`: the skills, symlinked into `~/.claude/skills/` and
   `~/.agents/skills/` (Codex).
 - `../hooks/`: the slice guard used by `implement`. `slice-launch.py` picks it per child: the
-  standard's own guard (`@standard/rules`) for Claude children in generated projects, which refuse
-  Codex children for now; elsewhere the Python hooks `guard-owns.py` and `check-on-stop.py` for
-  Claude, and none for Codex.
+  standard's own guard (`@standard/rules`) for Claude and Codex children in generated projects;
+  elsewhere the Python hooks `guard-owns.py` and `check-on-stop.py` for Claude, and none for Codex
+  (sandboxed, unguarded).
 - `../tests/`: `python3 -m unittest discover -s tests -t .` (Python 3.13 or later, as for the
   launcher and hooks); the real test on a rendered standard project runs with `MEDRENGARD_REAL=1`.
 
