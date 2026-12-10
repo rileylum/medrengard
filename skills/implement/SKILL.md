@@ -48,9 +48,11 @@ For each slice, in order, start a **fresh visible child session** in the item's 
 tab today, the app later (the user can look in or step in). Fallback when neither is available:
 a fresh sub-agent. Never use it for a child the launcher puts under the standard guard, because a
 sub-agent doesn't get the tab's `STANDARD_*` env and the project's guard wouldn't know the slice;
-stop instead. Prompt the child with `/implement <item folder> slice N` and nothing else; it reads the
-documents itself. Children never run in a bypass permission mode (no `--dangerously-skip-permissions`
-or `bypassPermissions` for Claude, no `--dangerously-bypass-approvals-and-sandbox` for Codex).
+stop instead. Prompt the child with `/implement <item folder> slice N` (a Codex child:
+`$implement <item folder> slice N`, Codex's skill mention; Codex rejects `/implement` as an
+unrecognized command) and nothing else; it reads the documents itself.
+Children never run in a bypass permission mode (no `--dangerously-skip-permissions` or
+`bypassPermissions` for Claude, no `--dangerously-bypass-approvals-and-sandbox` for Codex).
 
 **Guard the slice mechanically, not in prose.** Before starting any child, write
 `<item folder>/<name>.owns` (the slice's Owns globs, one per line; `<name>` is `slice-N`, or
@@ -94,7 +96,7 @@ git -C <repo or worktree> switch -c <item slug>/<N>-<slice name> <previous slice
 # launcher, before, tab create, agent start as above; hook review: the user's word in chat; then, guard "standard" only:
 herdr agent prompt <slug>-s<N> <.canary.prompt_sh> --wait
 test ! -e <.canary.path> && herdr agent read <slug>-s<N> --source recent-unwrapped | grep -F "not in this slice's Owns list"
-herdr agent prompt <slug>-s<N> '/implement <item folder> slice N' --wait
+herdr agent prompt <slug>-s<N> '$implement <item folder> slice N' --wait
 herdr agent wait <slug>-s<N>        # idle, done or blocked; on blocked, name the tab to the user and wait again
 # rerun the slice's check; then the Owns check, with the owns_sha256 the launch printed:
 python3 ~/dev/medrengard/hooks/slice-launch.py --owns-check --cwd <repo or worktree> --item <item folder> \
@@ -284,7 +286,7 @@ lowest branch first, for each affected slice K:
 2. Write `<item folder>/fix-N-slice-K.owns` (slice K's Owns) and call the launcher with
    `--name fix-N-slice-K`; the stuck file and canary follow the name.
 3. Start the child as for a Codex slice (hook review, canary) and prompt it with
-   `/implement <item folder> fix-N-slice-K <review file>`, with `--wait`.
+   `$implement <item folder> fix-N-slice-K <review file>`, with `--wait`.
 4. When the wait returns (blocked: name the tab and wait again), rerun slice K's check, run the Owns
    check with `--name fix-N-slice-K` and stage the paths it printed as for a slice, and commit on top
    of slice K with the child's message.

@@ -154,8 +154,10 @@ class ImplementSkillText(unittest.TestCase):
     # codex-children-standard-guard review round 2 (fix 2)
 
     def test_slice_prompt_is_sent_with_wait(self):
-        self.assertEqual(self.text.count("'/implement <item folder> slice N' --wait"), 2)
+        self.assertEqual(self.text.count("'/implement <item folder> slice N' --wait"), 1)
+        self.assertEqual(self.text.count("'$implement <item folder> slice N' --wait"), 1)
         self.assertNotIn("'/implement <item folder> slice N'\n", self.text)
+        self.assertNotIn("'$implement <item folder> slice N'\n", self.text)
 
     def test_codex_branch_names_its_base_for_slice_1(self):
         self.assertIn("<previous slice's branch, or the default branch for slice 1>", self.text)
@@ -208,6 +210,25 @@ class ImplementSkillText(unittest.TestCase):
         self.assertIn("Python's `full_match`, at least as strict as the guard's `matchesGlob` on the cases checked",
                       flat)
         self.assertNotIn("the guard's rule", " ".join(LAUNCHER.read_text().split()))
+
+    # codex-children-standard-guard Gate 2 (fix 4)
+
+    def test_codex_children_are_prompted_with_dollar_implement(self):
+        # Codex 0.175.0: "/implement" is an unrecognized command; "$implement" is its skill mention.
+        claude_block = self.text.split("build the herdr arguments:", 1)[1].split("For a Codex child the loop", 1)[0]
+        self.assertIn("herdr agent prompt <slug>-s<N> '/implement <item folder> slice N' --wait", claude_block)
+        self.assertNotIn("$implement", claude_block)
+        codex_block = self.text.split("For a Codex child the loop", 1)[1].split("```", 2)[1]
+        self.assertIn("herdr agent prompt <slug>-s<N> '$implement <item folder> slice N' --wait", codex_block)
+        self.assertNotIn("/implement", codex_block)
+        fix = self.text.split("## Fix", 1)[1]
+        self.assertIn("`$implement <item folder> fix-N-slice-K <review file>`", fix)
+        self.assertNotIn("/implement <item folder> fix-N-slice-K", self.text)
+        # Claude's fix child keeps /implement.
+        self.assertIn("`/implement <item folder> fix-N <review file>` and nothing else", fix)
+        flat = " ".join(self.text.split())
+        self.assertIn("Prompt the child with `/implement <item folder> slice N` (a Codex child:"
+                      " `$implement <item folder> slice N`", flat)
 
 
 if __name__ == "__main__":
