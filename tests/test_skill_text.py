@@ -244,12 +244,15 @@ class ImplementSkillText(unittest.TestCase):
             "A failure only for the network is not one to fix or to stop for.",
         ):
             self.assertIn(phrase, flat)
-        # The lead's rerun drops the variable, so inside a sandbox the socket tests fail rather than skip.
-        self.assertIn("Rerun the slice's check as `env -u CODEX_SANDBOX_NETWORK_DISABLED <check>`", flat)
+        # The lead's rerun unsets the variable in its shell, so every command of a compound check
+        # (`pnpm check && pnpm test`) runs without it; `env -u` covered only the first command.
+        self.assertIn("Rerun the slice's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`", flat)
+        self.assertNotIn("env -u CODEX_SANDBOX_NETWORK_DISABLED", flat)
+        self.assertNotIn("fail loudly", flat)
         # The child text applies to Codex fix children too, and fix step 4's rerun is the full run.
         fix = " ".join(self.text.split("## Fix", 1)[1].split("## `stuck.md`", 1)[0].split())
         self.assertIn("full run", fix)
-        self.assertIn("rerun slice K's check as `env -u CODEX_SANDBOX_NETWORK_DISABLED <check>`", fix)
+        self.assertIn("rerun slice K's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`", fix)
         self.assertIn("network", fix.split("**Codex fix child**", 1)[1])
 
 

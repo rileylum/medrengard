@@ -168,10 +168,10 @@ the lead branches before launch and commits after:
   canary left), then wait with a bare `herdr agent wait <slug>-s<N>`, which returns on idle, done
   or blocked. Blocked means a sandbox approval is waiting in the tab: tell the user the tab's label
   and wait again.
-- Rerun the slice's check as `env -u CODEX_SANDBOX_NETWORK_DISABLED <check>`. Your rerun is the
-  check's full run: it runs outside the sandbox, so it runs the tests the child's sandbox skipped or
-  failed for the network (and if you are yourself inside a Codex sandbox, the socket tests then fail
-  loudly rather than skip). If it fails, write stuck.md with its output and stop: no commit. Then run the launcher's Owns check: `--owns-check` with the same
+- Rerun the slice's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`, on one shell line, so
+  the unset covers every command of a compound check. Your rerun is the check's full run: it runs
+  outside the sandbox, so it runs the tests the child's sandbox skipped or failed for the network.
+  If it fails, write stuck.md with its output and stop: no commit. Then run the launcher's Owns check: `--owns-check` with the same
   `--cwd`, `--item` and `--name` and `--owns-sha256 <.owns_sha256>` from the launch. It parses
   `<name>.owns` again (blank and `#` lines dropped), lists every changed path (`git diff --name-only
   HEAD`, `git diff --cached --name-only`, `git ls-files --others --exclude-standard`; staged entries
@@ -298,7 +298,7 @@ lowest branch first, for each affected slice K:
 3. Start the child as for a Codex slice (hook review, canary) and prompt it with
    `$implement <item folder> fix-N-slice-K <review file>`, with `--wait`.
 4. When the wait returns (blocked: name the tab and wait again), rerun slice K's check as
-   `env -u CODEX_SANDBOX_NETWORK_DISABLED <check>` (the full run, as for a slice: a failure is a stop,
+   `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>` (the full run, as for a slice: a failure is a stop,
    no commit), run the Owns
    check with `--name fix-N-slice-K` and stage the paths it printed as for a slice, and commit on top
    of slice K with the child's message.
