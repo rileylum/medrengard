@@ -5,6 +5,7 @@ import unittest
 
 SKILL = pathlib.Path(__file__).resolve().parent.parent / "skills" / "implement" / "SKILL.md"
 ARCHITECTURE = pathlib.Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
+LAUNCHER = pathlib.Path(__file__).resolve().parent.parent / "hooks" / "slice-launch.py"
 
 
 class ImplementSkillText(unittest.TestCase):
@@ -175,6 +176,38 @@ class ImplementSkillText(unittest.TestCase):
         text = ARCHITECTURE.read_text()
         self.assertIn("--owns-check", text)
         self.assertNotIn("stages only Owns", text)
+
+    # codex-children-standard-guard review round 3 (fix 3)
+
+    def test_lead_stages_with_literal_pathspecs(self):
+        # A checked path such as src/* or :docs/x is a pathspec to plain git add (round 3, For you 1).
+        self.assertEqual(self.text.count("git --literal-pathspecs -C <.root> add -- <.paths_sh>"), 2)
+        self.assertNotIn("git -C <.root> add", self.text)
+        launcher = LAUNCHER.read_text()
+        self.assertIn("git --literal-pathspecs -C <root> add -- <paths_sh>", launcher)
+        self.assertNotIn("git -C <root> add", launcher)
+
+    def test_item_folder_rewrites_are_a_known_limit(self):
+        limits = " ".join(self.text.split("Known limits under that line", 1)[1].split("\n\n", 1)[0].split())
+        self.assertIn("`design.html`", limits)
+        self.assertIn("review files", limits)
+
+    def test_check_can_write_git(self):
+        # The child's tools can't write .git; the check runs its code with the user's permissions (For you 4).
+        flat = " ".join(self.text.split())
+        self.assertNotIn("The child never touches `.git`", flat)
+        self.assertIn("can write `.git`", flat)
+        launcher = " ".join(LAUNCHER.read_text().split())
+        self.assertNotIn(".git read-only,", launcher)
+        self.assertNotIn("keeps .git read-only.", launcher)
+        self.assertIn("which can write .git", launcher)
+
+    def test_owns_check_matcher_named_as_python(self):
+        flat = " ".join(self.text.split())
+        self.assertNotIn("the guard's `full_match` rule", flat)
+        self.assertIn("Python's `full_match`, at least as strict as the guard's `matchesGlob` on the cases checked",
+                      flat)
+        self.assertNotIn("the guard's rule", " ".join(LAUNCHER.read_text().split()))
 
 
 if __name__ == "__main__":

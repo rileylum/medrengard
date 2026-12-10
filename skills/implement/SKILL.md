@@ -99,7 +99,7 @@ herdr agent wait <slug>-s<N>        # idle, done or blocked; on blocked, name th
 # rerun the slice's check; then the Owns check, with the owns_sha256 the launch printed:
 python3 ~/dev/medrengard/hooks/slice-launch.py --owns-check --cwd <repo or worktree> --item <item folder> \
   --name slice-N --owns-sha256 <.owns_sha256>    # exit 2: a path outside Owns, or a rewritten .owns: stop, no commit
-git -C <.root> add -- <.paths_sh>
+git --literal-pathspecs -C <.root> add -- <.paths_sh>
 git -C <repo or worktree> commit -m '<message from the child's report>'
 ```
 
@@ -155,8 +155,8 @@ not a rejected SessionStart or Stop hook, which is why the user approves all of 
 Two steps of yours after the child cover a missing Stop hook in part: your rerun of the check (its
 send-back) and the Owns check (its integrity check, for files outside Owns).
 
-**Git for a Codex child.** Codex's sandbox keeps `.git` read-only, so the child can't branch or
-commit. For every Codex child (guard "standard" or "none"),
+**Git for a Codex child.** Codex's sandbox keeps `.git` read-only to the child's own tools, so the
+child can't branch or commit. For every Codex child (guard "standard" or "none"),
 the lead branches before launch and commits after:
 - Create the slice's branch before calling the launcher. If the slice's branch already exists (a
   quota hand-off from a Claude child, or a retried launch), switch to it, or stay on it; a Claude
@@ -170,15 +170,17 @@ the lead branches before launch and commits after:
   `--cwd`, `--item` and `--name` and `--owns-sha256 <.owns_sha256>` from the launch. It parses
   `<name>.owns` again (blank and `#` lines dropped), lists every changed path (`git diff --name-only
   HEAD`, `git diff --cached --name-only`, `git ls-files --others --exclude-standard`; staged entries
-  count), and matches each with the guard's `full_match` rule. Exit 2 is a stop: write `stuck.md`, no
-  commit. It means a path outside Owns (a shell write, a new test or ADR the guard allowed, an
+  count), and matches each with Python's `full_match`, at least as strict as the guard's `matchesGlob`
+  on the cases checked. Exit 2 is a stop: write `stuck.md`, no commit. It means a path outside Owns (a shell write, a new test or ADR the guard allowed, an
   artifact of your own check, an entry staged before the child), or a `.owns` whose globs changed
-  since the launch. Otherwise stage exactly the paths it printed: `git -C <.root> add -- <.paths_sh>`.
+  since the launch. Otherwise stage exactly the paths it printed, as literal paths (a path such as
+  `src/*` or `:docs/x` is otherwise a pathspec): `git --literal-pathspecs -C <.root> add -- <.paths_sh>`.
   An empty `paths` means nothing changed: no commit; say so in your report.
 - Commit with the message from the child's report, and mark the slice ✅ with its SHA in the
   outline.
 
-The child never touches `.git`.
+The child's own tools never write `.git`, but its code can: the check (the guard's Stop and your
+rerun) runs child-written code with the user's permissions, outside the sandbox (known limits, below).
 
 The guard's PreToolUse sees Codex's `apply_patch` but no shell write (`echo > f`, `sed -i`): the
 same line as Bash for Claude, below. Its Stop hook's integrity check does catch shell writes (every
@@ -207,7 +209,12 @@ can plant files through Bash that change later launches (fake hook wiring, a stu
 `node_modules`, which git ignores), and a standard-guard child can edit medrengard's own launcher,
 hooks and skills, which you then run. And the guard's Stop check runs outside Codex's sandbox, with
 the user's permissions: the hooks are host processes, so code a Codex child owns (a test, a build
-script) runs unsandboxed at Stop, before you review the diff.
+script) runs unsandboxed at Stop, before you review the diff, and so does your rerun of the check.
+That code can write `.git` (a `.git/hooks/pre-commit` your commit then runs, say), which the Owns
+check doesn't look at. A Codex child can also rewrite `design.html`, the review files and the rest of
+the item folder: its sandbox makes the folder writable, and the guard blocks only the child's own
+`.owns`. Nothing checks them, as for a Claude child, since children write their rulings into
+`design.html`.
 
 You run code from the children unguarded: rerunning a child's checks, `before`'s `pnpm install`,
 which runs the project's lifecycle scripts (a child could have planted one), and the launcher
@@ -255,8 +262,8 @@ manual checks waiting, rulings made, each child's guard note, and any `stuck*.md
    lines or fewer: done or stuck, branch, SHA, checks run, rulings added.
 
 **A Codex slice child** works on the branch the lead checked out and never runs a git write (its
-sandbox keeps `.git` read-only): skip steps 2 and 7, tick the checks you saw pass, leave the slice's
-✅ and SHA to the lead, and put a conventional commit message in your report instead of a SHA.
+sandbox keeps `.git` read-only to its tools): skip steps 2 and 7, tick the checks you saw pass, leave
+the slice's ✅ and SHA to the lead, and put a conventional commit message in your report instead of a SHA.
 
 ## Fix
 
