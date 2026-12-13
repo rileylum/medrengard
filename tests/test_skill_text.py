@@ -283,14 +283,25 @@ class ImplementSkillText(unittest.TestCase):
 
 
 class ReviewPacketSkillText(unittest.TestCase):
-    def test_evidence_carries_the_complexity_output_verbatim(self):
+    @classmethod
+    def setUpClass(cls):
         flat = " ".join(REVIEW_PACKET.read_text().split())
-        evidence = flat.split("5. **Evidence:**", 1)[1].split("6. **Findings:**", 1)[0]
-        self.assertIn("hooks/complexity.py", evidence)
-        self.assertIn("insert its output verbatim", evidence)
-        self.assertIn("clean checkout of the top slice", evidence)
-        self.assertIn("if the project can't measure it, the script's one line, as it prints it", evidence)
-        self.assertIn("it is advice, not a verdict", evidence)
+        cls.evidence = flat.split("5. **Evidence:**", 1)[1].split("6. **Findings:**", 1)[0]
+
+    def test_evidence_carries_the_complexity_output_verbatim(self):
+        self.assertIn("hooks/complexity.py", self.evidence)
+        self.assertIn("insert its output verbatim", self.evidence)
+        self.assertIn("clean checkout of the top slice", self.evidence)
+        self.assertIn("if the project can't measure it, the script's one line, as it prints it", self.evidence)
+        self.assertIn("it is advice, not a verdict", self.evidence)
+
+    def test_evidence_says_what_the_complexity_output_trusts_and_misses(self):
+        # Review round 2 (For you a and b): as built, and said plainly
+        self.assertIn("the project's own installed `check`", self.evidence)
+        self.assertIn("a clean `git status` doesn't vouch for", self.evidence)
+        self.assertIn("run with the same trust as the project's checks", self.evidence)
+        self.assertIn("unnamed functions show only when a file's count of them changes, so one can grow while the "
+                      'text says "no changed functions"', self.evidence)
 
 
 class Docs(unittest.TestCase):
