@@ -7,26 +7,28 @@ Usage: python3 complexity.py [--cwd DIR] [--base REF] [--format text|json] [--ti
   --base         the commit to compare with; default: the merge-base of HEAD and the first that resolves
                  of main, origin/main, master, origin/master (the order check's own --affected uses)
   --format       text (default) or json
-  --timeout      seconds each run of check may take (default 300)
-  --max-base-mb  the largest base to copy, as the sum of its files' sizes (default 500)
+  --timeout      seconds each run of check may take, and copying the base (default 300)
+  --max-base-mb  the largest base to copy, as the sum of its files' sizes (default 500); one of over 200,000
+                 files and folders isn't copied either
 
 Runs the checkout's own node_modules/.bin/check --complexity on the working tree and on a copy of the
 base, then prints the functions of the changed files that changed, are new or are gone, with paths from
 the checkout's root. The copy is in a temp folder (medrengard-complexity-*) with a git repo of its own, so
-the project's .git is only read; the folder is removed at the end, on a timeout and on SIGTERM, SIGINT,
-SIGHUP and SIGQUIT too.
+the project's .git is only read, and no filter (Git LFS's, say) or hook runs on it; this needs git 2.41.
+The folder is removed at the end, on a timeout and on SIGTERM, SIGINT, SIGHUP and SIGQUIT too; one that a
+SIGKILL left is removed by the first run an hour later.
 
 A before and an after function pair only when the file is the same (or renamed, by git's -M) and the name
 isn't <arrow> or <anonymous> and occurs equally often in that file on each side; a repeated name pairs in
 file order. The rest are new or gone. Text folds the functions that changed only in length into one line,
-counts the unnamed ones of each file where the count moved, and lists the 10 worst new and the 10 worst
-gone; --format json lists every one, and says how each changed pair was "paired": by "name" (it occurs
-once) or by "order".
+counts the unnamed ones of each file where the count moved (where it didn't, one can grow unseen), and lists
+the 10 worst new and the 10 worst gone; --format json lists every one, and says how each changed pair was
+"paired": by "name" (it occurs once) or by "order".
 
 Where it can't measure, it prints one line, "complexity: not measured here (<reason>)", or with
 --format json {"supported": false, "reason": "..."}. Exits 0 always, except 2 for bad arguments.
 """
-import argparse, json, os, posixpath, re, shutil, signal, subprocess, sys, tempfile, time
+import argparse, glob, json, os, posixpath, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 from collections import Counter, defaultdict
 
 METRICS = ("cognitive", "cyclomatic", "nesting", "lines", "params")
@@ -35,14 +37,15 @@ UNNAMED = ("<arrow>", "<anonymous>")
 DEFAULT_BRANCHES = ("main", "origin/main", "master", "origin/master")
 NODE_MODULES_DEPTH = 3
 MOST_LISTED = 10  # new rows, and gone rows, in text
+MOST_ENTRIES = 200_000  # files, links and folders in a base to copy
+TEMP_PREFIX = "medrengard-complexity-"
+LEFT_BEHIND = 3600  # a temp folder this many seconds old is a killed run's
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
 # A caller's GIT_DIR or GIT_INDEX_FILE would point the copy's git init and commit at the project's own .git.
 ENV = {k: v for k, v in os.environ.items()
        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE")}
 ENV["GIT_OPTIONAL_LOCKS"] = "0"
-# For the git runs that make the copy: the user's hooks don't run, and no file monitor starts in the folder.
-PLAIN = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false")
 
 
 class NotMeasured(Exception):
@@ -62,8 +65,15 @@ def git(cwd, *args, stdin=None):
     return os.fsdecode(r.stdout) if r.returncode == 0 else None
 
 
-def must_git(cwd, *args, env=ENV):
-    r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, env=env)
+def left(until):
+    """The seconds until then, on time.monotonic()'s clock; 0 once it has passed."""
+    return max(until - time.monotonic(), 0)
+
+
+def must_git(cwd, *args, env=ENV, until=None):
+    """git's stdout; OSError when it fails, TimeoutExpired when it is still running at until."""
+    r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, env=env,
+                       timeout=None if until is None else left(until))
     if r.returncode != 0:
         raise OSError(first_line(os.fsdecode(r.stderr)) or f"git exited {r.returncode}")
     return os.fsdecode(r.stdout)
@@ -147,39 +157,64 @@ def ignored_node_modules(top):
     return [p for p in (out or "").split("\0") if p]
 
 
-def larger_than(top, base, limit):
-    """Whether the base's files add up to more than limit bytes; stops reading once they do."""
-    with subprocess.Popen(["git", "-C", top, "ls-tree", "-r", "-l", base], stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, env=ENV) as p:
-        total = 0
-        for line in p.stdout:  # mode, type, sha, size (- for a submodule), path
-            size = line.split(None, 4)[3]
-            total += int(size) if size != b"-" else 0
-            if total > limit:
-                p.kill()
-                return True
+def too_large(top, base, most_bytes, until):
+    """Whether the base has over MOST_ENTRIES entries, or over most_bytes in its files; reads no further than that."""
+    # -t lists the folders too: nested ones, even empty, can be any number
+    with subprocess.Popen(["git", "-C", top, "ls-tree", "-r", "-t", "--format=%(objectsize)", base],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV) as p:
+        alarm = threading.Timer(left(until), p.kill)
+        alarm.start()
+        try:
+            total = 0
+            for entries, size in enumerate(p.stdout, 1):
+                total += int(size) if size != b"-\n" else 0  # - for a folder or a submodule
+                if entries > MOST_ENTRIES or total > most_bytes:
+                    return True
+            p.wait()
+        finally:
+            p.kill()
+            alarm.cancel()
+            alarm.join()  # a signal the main thread blocks could reach this one
     if p.returncode != 0:
-        raise OSError(f"git ls-tree exited {p.returncode}")
+        raise OSError(f"git ls-tree exited {p.returncode}") if left(until) else subprocess.TimeoutExpired(p.args, 0)
     return False
 
 
-def copy_base(top, base, tmp):
+def plain(repo):
+    """Options for the git runs that make the copy: the base's attributes don't apply, and no filter, hook, file
+    monitor or maintenance runs."""
+    empty = must_git(repo, "hash-object", "-t", "tree", os.devnull).strip()
+    # The user's attributes and .git/info's still apply, and can name a filter: so every filter is set to nothing
+    filters = git(repo, "config", "-z", "--name-only", "--get-regexp", r"^filter\.") or ""
+    settings = [f"core.hooksPath={os.devnull}", "core.fsmonitor=false", "maintenance.auto=false", "core.autocrlf=false",
+                *(f"{key}=" for key in filters.split("\0") if key)]
+    return [f"--attr-source={empty}", *(arg for setting in settings for arg in ("-c", setting))]
+
+
+def within(tree, path):
+    """Where path in tree really is, from tree; None when a link leads out of it."""
+    tree, real = os.path.realpath(tree), os.path.realpath(os.path.join(tree, path))
+    return os.path.relpath(real, tree) if os.path.commonpath((tree, real)) == tree else None
+
+
+def copy_base(top, base, tmp, until):
     """The base's files in tmp, as a git repo of one commit, with the checkout's node_modules linked in."""
     tree = os.path.join(tmp, "base")
     os.mkdir(tree)
     # Through an index of its own, not git archive, which leaves out export-ignore files
     env = {**ENV, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
-    must_git(top, *PLAIN, "read-tree", base, env=env)
-    must_git(top, *PLAIN, "checkout-index", "-a", f"--prefix={tree}/", env=env)
-    must_git(tree, *PLAIN, "init", "-q")
-    must_git(tree, *PLAIN, "add", "-A", "-f")
-    must_git(tree, *PLAIN, "-c", "user.name=complexity", "-c", "user.email=complexity@localhost",
-             "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "base")
-    inside = os.path.realpath(tree)
+    options = plain(top)
+    must_git(top, *options, "read-tree", base, env=env, until=until)
+    must_git(top, *options, "checkout-index", "-a", f"--prefix={tree}/", env=env, until=until)
+    must_git(tree, *options, "init", "-q", until=until)
+    options = plain(tree)  # its empty tree may have another id: the user's git may make sha256 repos
+    must_git(tree, *options, "add", "-A", "-f", until=until)
+    must_git(tree, *options, "-c", "user.name=complexity", "-c", "user.email=complexity@localhost",
+             "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "base", until=until)
     for path in ignored_node_modules(top):
         link = os.path.join(tree, path)
-        folder = os.path.realpath(os.path.dirname(link))  # the base may hold a symlink there, to anywhere
-        if os.path.isdir(folder) and os.path.commonpath((folder, inside)) == inside and not os.path.lexists(link):
+        folder = within(tree, os.path.dirname(path))  # the base may hold a link there, to anywhere
+        if folder is not None and os.path.isdir(os.path.join(tree, folder)) and not os.path.lexists(link):
             os.symlink(os.path.join(top, path), link)
     return tree
 
@@ -315,6 +350,19 @@ def ignore_signals():
         signal.signal(s, signal.SIG_IGN)
 
 
+def remove_left_behind():
+    """Remove this user's temp folders of over an hour ago: a killed run (SIGKILL) couldn't remove its own."""
+    # Where tempfile makes them; asking it would make a file there, to try
+    temp = next(filter(None, map(os.environ.get, ("TMPDIR", "TEMP", "TMP"))), "/tmp")
+    for folder in glob.glob(os.path.join(glob.escape(temp), TEMP_PREFIX + "*")):
+        try:
+            found = os.lstat(folder)
+        except OSError:
+            continue
+        if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and time.time() - found.st_mtime > LEFT_BEHIND:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def remove(folder):
     for _ in range(10):  # a killed check's children may still be writing for a moment
         shutil.rmtree(folder, ignore_errors=True)
@@ -333,23 +381,30 @@ def compare_with_base(top, base, timeout, max_base):
         raise NotMeasured("check has no --complexity")
     rel = project_root(top)
     base = base or default_base(top)
-    old_files, new_files, renames = changed_files(top, base)
+    until = time.monotonic() + timeout
     tmp = None
     try:
         try:
-            if larger_than(top, base, max_base):
+            if too_large(top, base, max_base, until):
                 raise NotMeasured("base too large")
             # Blocked, so a signal can't land between creating the folder and knowing its name.
             signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
             try:
-                tmp = tempfile.mkdtemp(prefix="medrengard-complexity-")
+                tmp = tempfile.mkdtemp(prefix=TEMP_PREFIX)
             finally:
                 signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
-            tree = copy_base(top, base, tmp)
+            tree = copy_base(top, base, tmp, until)
+        except subprocess.TimeoutExpired:
+            raise NotMeasured(f"timeout: copying the base took over {timeout} s")
         except OSError as e:
             raise NotMeasured(f"can't copy the base: {e}")
+        base_rel = within(tree, rel)
+        if base_rel is None:
+            raise NotMeasured(f"at the base, {rel} leads out of the checkout")
+        # Only now that the base is known not to be too large: git diff holds all of it in memory
+        old_files, new_files, renames = changed_files(top, base)
         after = measure(binary, top, rel, timeout)
-        before = measure(binary, tree, rel, timeout)
+        before = measure(binary, tree, base_rel, timeout)
     finally:
         ignore_signals()
         if tmp:
@@ -373,12 +428,14 @@ def main():
     parser.add_argument("--cwd", default=".", help="the checkout to measure")
     parser.add_argument("--base", help="the commit to compare with (default: the merge-base with the default branch)")
     parser.add_argument("--format", choices=("text", "json"), default="text")
-    parser.add_argument("--timeout", type=at_least_1, default=300, help="seconds each run of check may take")
+    parser.add_argument("--timeout", type=at_least_1, default=300,
+                        help="seconds each run of check may take, and copying the base")
     parser.add_argument("--max-base-mb", type=at_least_1, default=500, help="the largest base to copy")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     for s in SIGNALS:
         signal.signal(s, stop)
+    remove_left_behind()
     renames = {}
     try:
         top = git(args.cwd, "rev-parse", "--show-toplevel")

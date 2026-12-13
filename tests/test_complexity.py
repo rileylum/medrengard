@@ -3,7 +3,7 @@
 The fake node_modules/.bin/check prints what the tree it is given with --root says in canned.json, so the
 base copy and the working tree answer differently. No network, no pnpm, no node.
 """
-import json, os, signal, subprocess, sys, tempfile, time, unittest
+import json, os, shutil, signal, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 from tests import fixtures
@@ -73,6 +73,16 @@ class ComplexityTest(unittest.TestCase):
     def sha(self, ref):
         return subprocess.run(["git", "rev-parse", ref], cwd=self.repo, env=fixtures.GIT_ENV, check=True,
                               capture_output=True, text=True).stdout.strip()
+
+    def git_out(self, *args, stdin=""):
+        return subprocess.run(["git", *args], cwd=self.repo, env=fixtures.GIT_ENV, input=stdin, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def settings(self, **values):
+        """git settings the script's own runs see, and the repo being built doesn't; _ is a dot in the names."""
+        self.env["GIT_CONFIG_COUNT"] = str(len(values))
+        for n, (key, value) in enumerate(values.items()):
+            self.env.update({f"GIT_CONFIG_KEY_{n}": key.replace("_", "."), f"GIT_CONFIG_VALUE_{n}": str(value)})
 
     def project(self, files=None, *, branch="main", check=True):
         """A repo with one commit on branch, then a branch "slice" checked out; returns the commit."""
@@ -486,6 +496,12 @@ class ComplexityTest(unittest.TestCase):
         self.measured("--base", base)
         self.assertEqual(list(victim.iterdir()), [])
 
+    def test_a_folder_added_since_the_base_gets_no_node_modules(self):
+        base = self.project()
+        self.commit({"added/a.ts": "a\n"})
+        (self.repo / "added/node_modules").mkdir()
+        self.measured("--base", base)
+
     def test_no_file_monitor_in_the_base_copy(self):
         """A user's core.fsmonitor would start one there, which outlives the folder."""
         monitor, log = self.repo.parent / "monitor", self.repo.parent / "monitored"
@@ -514,6 +530,205 @@ class ComplexityTest(unittest.TestCase):
         r = self.run_script()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertRegex(r.stdout, r"\Acomplexity: not measured here \(\S.*\)\n\Z")
+
+    # Review round 2: where check runs at the base
+
+    def linked(self, path, target):
+        """A commit with a link to target at path, where HEAD has a folder; the checkout is back at HEAD after."""
+        git(self.repo, "rm", "-q", "-r", path)
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / path).symlink_to(target)
+        sha = self.commit()
+        git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+        return sha
+
+    def test_a_root_linked_out_of_the_base_is_not_measured(self):
+        """check would measure the folder the link leads to, and write its config there."""
+        outside = self.repo.parent / "outside"
+        (outside / "rules").mkdir(parents=True)
+        (outside / "rules/canned.json").write_text(json.dumps(listing()))
+        self.project({"package.json": {"scripts": {"check": "check --root packages/rules"}},
+                      "packages/rules/standard.json": "{}", "packages/rules/canned.json": listing()})
+        git(self.repo, "rm", "-q", "standard.json")
+        self.commit()
+        for path, target in (("packages/rules", outside / "rules"), ("packages", outside), ("packages/rules", "../..")):
+            with self.subTest(path=path, target=target):
+                self.assert_not_measured("at the base, packages/rules leads out of the checkout",
+                                         "--base", self.linked(path, target))
+                self.assertEqual(self.calls(), [])
+
+    def test_a_root_linked_within_the_base_is_followed(self):
+        self.project({"package.json": {"scripts": {"check": "check --root pkg"}}, "packages/pkg/standard.json": "{}",
+                      "packages/pkg/src/a.ts": "a\n",
+                      "packages/pkg/canned.json": listing(row("src/a.ts", "f", 1, 1))})
+        git(self.repo, "rm", "-q", "standard.json")
+        (self.repo / "pkg").symlink_to("packages/pkg")
+        base = self.commit()
+        git(self.repo, "rm", "-q", "pkg")
+        git(self.repo, "mv", "packages/pkg", "pkg")
+        self.write({"pkg/canned.json": listing(row("src/a.ts", "f", 1, 3))})
+        self.assertEqual([(c["before"]["file"], c["file"]) for c in self.measured("--base", base)["changed"]],
+                         [("packages/pkg/src/a.ts", "pkg/src/a.ts")])
+        self.assertTrue(self.calls()[1][1].endswith("/base/packages/pkg"), self.calls())
+
+    def test_symlinked_root_in_the_check_script(self):
+        pkg = "packages/rules/"
+        self.project({"package.json": {"scripts": {"check": "check --root rules"}}, pkg + "standard.json": "{}",
+                      pkg + "src/a.ts": "a\n", pkg + "canned.json": listing(row("src/a.ts", "f", 1, 1))})
+        git(self.repo, "rm", "-q", "standard.json")
+        (self.repo / "rules").symlink_to("packages/rules")
+        base = self.commit()
+        self.write({pkg + "src/a.ts": "a2\n", pkg + "canned.json": listing(row("src/a.ts", "f", 1, 3))})
+        self.assertEqual([c["file"] for c in self.measured("--base", base)["changed"]], [pkg + "src/a.ts"])
+        self.assertEqual(self.calls()[0][1], str(self.repo / "packages/rules"))
+
+    # Review round 2: how large a base is copied
+
+    def test_a_base_of_exactly_the_size_limit_is_measured(self):
+        self.project()
+        others = sum((self.repo / name).stat().st_size for name in (".gitignore", "standard.json", "canned.json"))
+        at, over = (self.commit({"pad.bin": "x" * (size - others)}) for size in (1_000_000, 1_000_001))
+        self.assertEqual(self.measured("--base", at, "--max-base-mb", "1")["base"], at)
+        self.assert_not_measured("base too large", "--base", over, "--max-base-mb", "1")
+
+    def stuffed(self, entries, item):
+        """A commit of that many files and folders: the project's three files, then one object, item, over and over."""
+        def tree(lines):
+            return self.git_out("mktree", stdin="".join(line + "\n" for line in lines))
+
+        own = self.git_out("ls-tree", "main").splitlines()
+        thousand = tree(f"{item}\t{n}" for n in range(1000))
+        folders, rest = divmod(entries - len(own), 1001)  # a folder of 1000 is 1001 entries
+        sha = self.git_out("commit-tree", "-m", "stuffed", tree([
+            *own, *(f"040000 tree {thousand}\td{n}" for n in range(folders)), *(f"{item}\tx{n}" for n in range(rest))]))
+        git(self.repo, "update-ref", "refs/stuffed", sha)
+        git(self.repo, "repack", "-a", "-d", "-q")  # a loose object is opened again for each entry
+        return sha
+
+    def test_a_base_of_too_many_entries_is_not_copied(self):
+        """A few kB of git objects can name any number of files, or of folders, which no limit on sizes sees."""
+        self.project()
+        folder = f"040000 tree {self.git_out('mktree')}"
+        at = self.stuffed(200_000, folder)  # empty folders, so there is next to nothing to copy
+        self.assertEqual(self.measured("--base", at)["base"], at)
+        self.log.unlink()
+        git(self.repo, "config", "diff.algorithm", "nope")  # git diff, which lists the whole base, comes after
+        before = self.tmpdir.stat().st_mtime_ns
+        for item in (folder, f"100644 blob {self.git_out('hash-object', '-w', '--stdin')}"):
+            with self.subTest(item):
+                self.assert_not_measured("base too large", "--base", self.stuffed(200_001, item))
+        self.assertEqual(self.tmpdir.stat().st_mtime_ns, before)
+        self.assertEqual(self.calls(), [])
+
+    # Review round 2: what the git runs that make the copy may start, and for how long
+
+    def test_no_filter_runs_on_the_base(self):
+        """Git LFS's, say, writes a large file where the limit counted a small pointer, and may fetch it."""
+        log, user = self.repo.parent / "filtered", self.repo.parent / "attributes"
+        self.project()
+        self.settings(core_attributesFile=user, filter_x_smudge=f"echo smudge >> '{log}'; cat",
+                      filter_x_clean=f"echo clean >> '{log}'; cat", filter_x_required="true")
+        (self.repo / ".git/info").mkdir(exist_ok=True)
+        for attributes in (self.repo / ".gitattributes", user, self.repo / ".git/info/attributes"):
+            with self.subTest(attributes):
+                attributes.write_text("*.bin filter=x\n")
+                base = self.commit({"a.bin": "pointer\n"})
+                git(self.repo, "rm", "-q", "a.bin")  # so git diff has nothing to filter in the project itself
+                self.measured("--base", base)
+                self.assertEqual(log.read_text() if log.exists() else "", "")
+            git(self.repo, "reset", "-q", "--hard", "main")
+            attributes.unlink(missing_ok=True)
+            log.unlink(missing_ok=True)
+
+    def test_the_base_is_copied_as_git_stores_it(self):
+        """Its attributes rewrite nothing (ident would, here a name), and the user's line endings don't stop git add."""
+        base = self.project({".gitattributes": "canned.json ident\n*.bat -text\n", "run.bat": "a\r\nb\r\n",
+                             "src/a.ts": "a\n", "canned.json": listing(row("src/a.ts", "$Id$", 1, 1))})
+        self.write({"src/a.ts": "a2\n", "canned.json": listing(row("src/a.ts", "$Id$", 1, 3))})
+        self.settings(core_autocrlf="input", core_safecrlf="true")
+        self.assertEqual([c["name"] for c in self.measured("--base", base)["changed"]], ["$Id$"])
+
+    def test_no_background_maintenance_in_the_base_copy(self):
+        """git commit starts it, detached: a repack would go on in the folder while check runs and after."""
+        self.project()
+        trace = self.env["GIT_TRACE"] = str(self.repo.parent / "trace")
+        self.measured()
+        ran = Path(trace).read_text()
+        self.assertIn(" commit ", ran)
+        self.assertNotIn("git maintenance run", ran)
+
+    def test_copying_the_base_has_the_timeout(self):
+        """One for all its git runs: each that hangs ends it, and so do runs that are slow one after another."""
+        steps = ("ls-tree", "read-tree", "checkout-index", "init", "add", "commit")
+        self.project()
+        shim = self.repo.parent / "bin/git"
+        shim.parent.mkdir()
+        shim.write_text(f"""#!/bin/sh
+for arg; do
+  case $arg in {"|".join(steps)})
+    [ "$SLOW" = "$arg" ] && exec sleep 60
+    [ "$SLOW" = each ] && sleep 0.7
+    break;;
+  esac
+done
+exec '{shutil.which("git")}' "$@"
+""")
+        shim.chmod(0o755)
+        self.env["PATH"] = f"{shim.parent}:{self.env['PATH']}"
+        runs = {slow: subprocess.Popen([sys.executable, str(SCRIPT), "--timeout", "2"], cwd=self.repo, text=True,
+                                       env={**self.env, "SLOW": slow}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                for slow in (*steps, "each")}
+        for slow, p in runs.items():
+            with self.subTest(slow):
+                out, err = p.communicate(timeout=30)
+                self.assertEqual((p.returncode, out, err), (
+                    0, "complexity: not measured here (timeout: copying the base took over 2 s)\n", ""))
+        self.assertEqual((self.leftovers(), self.calls()), ([], []))
+
+    def test_a_base_with_a_missing_file_is_the_quiet_line(self):
+        self.project({"src/a.ts": "a\n"})
+        blob = self.sha("main:src/a.ts")
+        (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.assert_not_measured("can't copy the base: git ls-tree exited 128")
+
+    def test_a_failing_git_diff_is_the_quiet_line(self):
+        self.project()
+        git(self.repo, "config", "diff.algorithm", "nope")
+        self.assert_not_measured("error: unknown value for config 'diff.algorithm': nope")
+
+    # Review round 2: folders a killed run left (nothing can catch SIGKILL)
+
+    def left_behind(self, name, minutes):
+        folder = self.tmpdir / name
+        (folder / "base").mkdir(parents=True)
+        (folder / "base/a.ts").write_text("a\n")
+        (folder / "base/node_modules").symlink_to(self.repo)
+        then = time.time() - 60 * minutes
+        os.utime(folder, (then, then))
+        return folder
+
+    def test_old_folders_of_killed_runs_are_removed_at_the_start(self):
+        self.project(check=False)
+        self.left_behind("medrengard-complexity-old", 61)
+        self.left_behind("medrengard-complexity-new", 59)
+        self.left_behind("another-old", 61)
+        link = self.tmpdir / "medrengard-complexity-link"
+        link.symlink_to(self.tmpdir / "another-old")
+        os.utime(link, (1, 1), follow_symlinks=False)
+        self.assertEqual(self.run_script().stdout, "complexity: not measured here (no node_modules/.bin/check)\n")
+        self.assertEqual(sorted(p.name for p in self.tmpdir.iterdir()),
+                         ["another-old", "medrengard-complexity-link", "medrengard-complexity-new"])
+        self.assertTrue((self.repo / "standard.json").exists())  # the link in it went, not the project
+        self.assertTrue((self.tmpdir / "another-old/base/a.ts").exists())
+
+    def test_another_users_old_folder_stays(self):
+        self.project(check=False)
+        folder = self.left_behind("medrengard-complexity-old", 61)
+        as_another_user = ("import os, runpy, sys; os.getuid = os.geteuid = lambda: 12345; sys.argv.pop(0); "
+                           "runpy.run_path(sys.argv[0], run_name='__main__')")
+        subprocess.run([sys.executable, "-c", as_another_user, str(SCRIPT)], cwd=self.repo, env=self.env, check=True,
+                       capture_output=True)
+        self.assertTrue((folder / "base/a.ts").exists())
 
     # Rows 9-10: the temp folder goes, whatever happens
 
