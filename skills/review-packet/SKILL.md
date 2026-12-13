@@ -38,6 +38,10 @@ Headings state the point. Sections, in this order:
 5. **Evidence:** each check run, with the command and its output (folded); manual checks from
    the outline, unticked; everything under *Unverified* with what would settle it; and one line:
    lines added / moved / deleted, duplicated blocks, new import edges, tests removed or loosened.
+   Complexity, base → top slice: in a clean checkout of the top slice (`git status` empty, HEAD at
+   the top slice's SHA), run `python3 ~/dev/medrengard/hooks/complexity.py` and insert its output
+   verbatim (escaped) in a `<pre>`; one line if the project can't measure it. Never retype it; it is
+   advice, not a verdict.
 6. **Findings:** the review's *For you* items, and one line per item fixed in a fix round.
 7. **The diff,** one part per slice, riskiest first (below).
 

@@ -4,6 +4,7 @@ import pathlib
 import unittest
 
 SKILL = pathlib.Path(__file__).resolve().parent.parent / "skills" / "implement" / "SKILL.md"
+REVIEW_PACKET = SKILL.parent.parent / "review-packet" / "SKILL.md"
 ARCHITECTURE = pathlib.Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
 README = pathlib.Path(__file__).resolve().parent.parent / "docs" / "README.md"
 LAUNCHER = pathlib.Path(__file__).resolve().parent.parent / "hooks" / "slice-launch.py"
@@ -259,6 +260,30 @@ class ImplementSkillText(unittest.TestCase):
         self.assertIn("full run", fix)
         self.assertIn("rerun slice K's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`", fix)
         self.assertIn("network", fix.split("**Codex fix child**", 1)[1])
+
+    # skills-use-quality-report slice 2
+
+    def test_children_run_the_complexity_script_after_each_change(self):
+        flat = " ".join(self.text.split())
+        step_6 = flat.split("6. While you build", 1)[1].split("7. Commit", 1)[0]
+        self.assertIn("After each change that passes its tests, run `python3 ~/dev/medrengard/hooks/complexity.py`",
+                      step_6)
+        self.assertIn("not a number to chase, and never a reason to stop or to fail", step_6)
+
+    def test_both_fix_children_run_the_complexity_script(self):
+        flat = " ".join(self.text.split())
+        fix, codex_fix = flat.split("**Fix child**", 1)[1].split("## `stuck.md`", 1)[0].split("**Codex fix child**", 1)
+        for paragraph in (fix, codex_fix):
+            self.assertIn("the complexity script after each change that passes its tests, as step 6 says", paragraph)
+
+
+class ReviewPacketSkillText(unittest.TestCase):
+    def test_evidence_carries_the_complexity_output_verbatim(self):
+        flat = " ".join(REVIEW_PACKET.read_text().split())
+        evidence = flat.split("5. **Evidence:**", 1)[1].split("6. **Findings:**", 1)[0]
+        self.assertIn("hooks/complexity.py", evidence)
+        self.assertIn("insert its output verbatim", evidence)
+        self.assertIn("clean checkout of the top slice", evidence)
 
 
 class Docs(unittest.TestCase):

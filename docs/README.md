@@ -16,7 +16,8 @@ disagree, these docs win.
 - `../hooks/`: the slice guard used by `implement`. `slice-launch.py` picks it per child: the
   standard's own guard (`@standard/rules`) for Claude and Codex children in generated projects;
   elsewhere the Python hooks `guard-owns.py` and `check-on-stop.py` for Claude, and none for Codex
-  (sandboxed, unguarded).
+  (sandboxed, unguarded). `complexity.py` shows how the complexity of the functions a change touched
+  moved since the base; `implement` and `review-packet` run it, as advice only.
 - `../tests/`: `python3 -m unittest discover -s tests -t .` (Python 3.13 or later, as for the
   launcher and hooks); the real test on a rendered standard project runs with `MEDRENGARD_REAL=1`.
 
