@@ -7,7 +7,8 @@ Usage: python3 complexity.py [--cwd DIR] [--base REF] [--format text|json] [--ti
   --base         the commit to compare with; default: the merge-base of HEAD and the first that resolves
                  of main, origin/main, master, origin/master (the order check's own --affected uses)
   --format       text (default) or json
-  --timeout      seconds each run of check may take, and copying the base (default 300)
+  --timeout      seconds each run of check may take, and git's part: copying the base and listing the changed
+                 files (default 300)
   --max-base-mb  the largest base to copy, as the sum of its files' sizes (default 500); one of over 200,000
                  files and folders isn't copied either
 
@@ -15,8 +16,9 @@ Runs the checkout's own node_modules/.bin/check --complexity on the working tree
 base, then prints the functions of the changed files that changed, are new or are gone, with paths from
 the checkout's root. The copy is in a temp folder (medrengard-complexity-*) with a git repo of its own, so
 the project's .git is only read, and no filter (Git LFS's, say) or hook runs on it; this needs git 2.41.
-The folder is removed at the end, on a timeout and on SIGTERM, SIGINT, SIGHUP and SIGQUIT too; one that a
-SIGKILL left is removed by the first run an hour later.
+Nothing is fetched: a partial clone that lacks part of the base isn't measured, and none is by a git before
+2.45.1, which would fetch. The folder is removed at the end, on a timeout and on SIGTERM, SIGINT, SIGHUP and
+SIGQUIT too; one that a SIGKILL left is removed by the first run an hour later.
 
 A before and an after function pair only when the file is the same (or renamed, by git's -M) and the name
 isn't <arrow> or <anonymous> and occurs equally often in that file on each side; a repeated name pairs in
@@ -46,6 +48,11 @@ ENV = {k: v for k, v in os.environ.items()
        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE")}
 ENV["GIT_OPTIONAL_LOCKS"] = "0"
+# In a partial clone git fetches what it lacks, into the project's .git, by a child that a timeout doesn't end.
+ENV["GIT_NO_LAZY_FETCH"] = "1"
+HEEDS_NO_LAZY_FETCH = (2, 45, 1)  # from here on every git does: 2.44.0 doesn't, nor 2.45.0 when it finds renames
+# A user's file monitor can hang, and one started in the base copy outlives it; any run that reads an index starts it.
+GIT = ("git", "-c", "core.fsmonitor=false")
 
 
 class NotMeasured(Exception):
@@ -59,7 +66,7 @@ def first_line(text):
 def git(cwd, *args, stdin=None):
     """git's stdout, or None when it fails."""
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], input=stdin, capture_output=True, env=ENV)
+        r = subprocess.run([*GIT, "-C", cwd, *args], input=stdin, capture_output=True, env=ENV)
     except OSError:
         return None
     return os.fsdecode(r.stdout) if r.returncode == 0 else None
@@ -72,7 +79,7 @@ def left(until):
 
 def must_git(cwd, *args, env=ENV, until=None):
     """git's stdout; OSError when it fails, TimeoutExpired when it is still running at until."""
-    r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, env=env,
+    r = subprocess.run([*GIT, "-C", cwd, *args], capture_output=True, env=env,
                        timeout=None if until is None else left(until))
     if r.returncode != 0:
         raise OSError(first_line(os.fsdecode(r.stderr)) or f"git exited {r.returncode}")
@@ -85,6 +92,19 @@ def commit_of(top, ref):
 
 
 # What to measure
+
+
+def is_partial(top):
+    """Whether top is a partial clone, which may lack objects that its remote has."""
+    return bool(git(top, "config", "--get-regexp", r"^(remote\..*\.promisor|extensions\.partialclone)$"))
+
+
+def refuse_to_fetch(top):
+    """Raise for a partial clone whose git would fetch what it lacks, whatever GIT_NO_LAZY_FETCH says."""
+    if is_partial(top):
+        version = re.search(r"\d+(\.\d+)+", git(top, "version") or "")
+        if not version or tuple(map(int, version[0].split("."))) < HEEDS_NO_LAZY_FETCH:
+            raise NotMeasured("a partial clone needs git 2.45.1, as an older one would fetch")
 
 
 def project_root(top):
@@ -117,12 +137,13 @@ def default_base(top):
     return base.strip()
 
 
-def changed_files(top, base):
+def changed_files(top, base, until):
     """The changed files' paths at the base, their paths now, and {old: new} for renames."""
     old, new, renames = set(), set(), {}
-    # autoRefreshIndex off: a plain git diff may rewrite the project's index
+    # autoRefreshIndex off: a plain git diff may rewrite the project's index. It also runs git status in each submodule,
+    # which fetches into one that is a partial clone; no function in a submodule is listed, so dirty ones are ignored.
     fields = iter(must_git(top, "-c", "diff.autoRefreshIndex=false", "diff", "--name-status", "-M", "-z",
-                           base, "--").split("\0"))
+                           "--ignore-submodules=dirty", base, "--", until=until).split("\0"))
     for status in fields:
         if not status:
             continue
@@ -135,7 +156,8 @@ def changed_files(top, base):
             old.add(before)
         if status[0] != "D":
             new.add(after)
-    new.update(p for p in must_git(top, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if p)
+    untracked = must_git(top, "ls-files", "--others", "--exclude-standard", "-z", until=until)
+    new.update(p for p in untracked.split("\0") if p)
     return old, new, renames
 
 
@@ -160,7 +182,7 @@ def ignored_node_modules(top):
 def too_large(top, base, most_bytes, until):
     """Whether the base has over MOST_ENTRIES entries, or over most_bytes in its files; reads no further than that."""
     # -t lists the folders too: nested ones, even empty, can be any number
-    with subprocess.Popen(["git", "-C", top, "ls-tree", "-r", "-t", "--format=%(objectsize)", base],
+    with subprocess.Popen([*GIT, "-C", top, "ls-tree", "-r", "-t", "--format=%(objectsize)", base],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV) as p:
         alarm = threading.Timer(left(until), p.kill)
         alarm.start()
@@ -176,17 +198,20 @@ def too_large(top, base, most_bytes, until):
             alarm.cancel()
             alarm.join()  # a signal the main thread blocks could reach this one
     if p.returncode != 0:
-        raise OSError(f"git ls-tree exited {p.returncode}") if left(until) else subprocess.TimeoutExpired(p.args, 0)
+        if not left(until):
+            raise subprocess.TimeoutExpired(p.args, 0)
+        raise OSError("this partial clone lacks part of it" if is_partial(top)
+                      else f"git ls-tree exited {p.returncode}")
     return False
 
 
 def plain(repo):
-    """Options for the git runs that make the copy: the base's attributes don't apply, and no filter, hook, file
-    monitor or maintenance runs."""
+    """Options for the git runs that make the copy: the base's attributes don't apply, and no filter, hook or
+    maintenance runs."""
     empty = must_git(repo, "hash-object", "-t", "tree", os.devnull).strip()
     # The user's attributes and .git/info's still apply, and can name a filter: so every filter is set to nothing
     filters = git(repo, "config", "-z", "--name-only", "--get-regexp", r"^filter\.") or ""
-    settings = [f"core.hooksPath={os.devnull}", "core.fsmonitor=false", "maintenance.auto=false", "core.autocrlf=false",
+    settings = [f"core.hooksPath={os.devnull}", "maintenance.auto=false", "core.autocrlf=false",
                 *(f"{key}=" for key in filters.split("\0") if key)]
     return [f"--attr-source={empty}", *(arg for setting in settings for arg in ("-c", setting))]
 
@@ -402,7 +427,10 @@ def compare_with_base(top, base, timeout, max_base):
         if base_rel is None:
             raise NotMeasured(f"at the base, {rel} leads out of the checkout")
         # Only now that the base is known not to be too large: git diff holds all of it in memory
-        old_files, new_files, renames = changed_files(top, base)
+        try:
+            old_files, new_files, renames = changed_files(top, base, until)
+        except subprocess.TimeoutExpired:
+            raise NotMeasured(f"timeout: copying the base and listing the changed files took over {timeout} s")
         after = measure(binary, top, rel, timeout)
         before = measure(binary, tree, base_rel, timeout)
     finally:
@@ -429,7 +457,7 @@ def main():
     parser.add_argument("--base", help="the commit to compare with (default: the merge-base with the default branch)")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--timeout", type=at_least_1, default=300,
-                        help="seconds each run of check may take, and copying the base")
+                        help="seconds each run of check may take, and copying the base and listing the changed files")
     parser.add_argument("--max-base-mb", type=at_least_1, default=500, help="the largest base to copy")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -442,6 +470,7 @@ def main():
         if not top:
             raise NotMeasured("not a git checkout")
         top = top.rstrip("\n")
+        refuse_to_fetch(top)  # before --base: looking for a commit the clone lacks fetches too
         base = None
         if args.base is not None:
             base = commit_of(top, args.base)

@@ -84,6 +84,14 @@ class ComplexityTest(unittest.TestCase):
         for n, (key, value) in enumerate(values.items()):
             self.env.update({f"GIT_CONFIG_KEY_{n}": key.replace("_", "."), f"GIT_CONFIG_VALUE_{n}": str(value)})
 
+    def wrap_git(self, script):
+        """The git the script runs is now this sh script, then git itself."""
+        shim = self.repo.parent / "bin/git"
+        shim.parent.mkdir(exist_ok=True)
+        shim.write_text(f"#!/bin/sh\n{script}\nexec '{shutil.which('git')}' \"$@\"\n")
+        shim.chmod(0o755)
+        self.env["PATH"] = f"{shim.parent}:{os.environ['PATH']}"
+
     def project(self, files=None, *, branch="main", check=True):
         """A repo with one commit on branch, then a branch "slice" checked out; returns the commit."""
         git(self.repo, "init", "-q", "-b", branch)
@@ -502,15 +510,16 @@ class ComplexityTest(unittest.TestCase):
         (self.repo / "added/node_modules").mkdir()
         self.measured("--base", base)
 
-    def test_no_file_monitor_in_the_base_copy(self):
-        """A user's core.fsmonitor would start one there, which outlives the folder."""
+    def test_no_file_monitor_runs(self):
+        """A user's core.fsmonitor can hang, and every git run that reads an index starts it; one started in the base
+        copy would outlive it too."""
         monitor, log = self.repo.parent / "monitor", self.repo.parent / "monitored"
-        monitor.write_text(f"#!/bin/sh\npwd >> '{log}'\nprintf '1\\0/\\0'\n")
+        monitor.write_text(f"#!/bin/sh\npwd >> '{log}'\nsleep 3\nprintf '1\\0/\\0'\n")
         monitor.chmod(0o755)
         self.project()
-        self.env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.fsmonitor", GIT_CONFIG_VALUE_0=str(monitor))
+        self.settings(core_fsmonitor=monitor)
         self.measured()
-        self.assertEqual(set(log.read_text().split()), {str(self.repo)})  # git diff, in the project itself
+        self.assertEqual(log.read_text() if log.exists() else "", "")
 
     def test_base_too_large(self):
         base = self.project({"big.bin": "x" * 1_000_001})
@@ -657,32 +666,27 @@ class ComplexityTest(unittest.TestCase):
         self.assertIn(" commit ", ran)
         self.assertNotIn("git maintenance run", ran)
 
-    def test_copying_the_base_has_the_timeout(self):
+    def test_gits_part_has_the_timeout(self):
         """One for all its git runs: each that hangs ends it, and so do runs that are slow one after another."""
-        steps = ("ls-tree", "read-tree", "checkout-index", "init", "add", "commit")
+        reasons = dict.fromkeys(("ls-tree", "read-tree", "checkout-index", "init", "add", "commit", "each"),
+                                "copying the base")
+        reasons |= dict.fromkeys(("diff", "--others"), "copying the base and listing the changed files")
         self.project()
-        shim = self.repo.parent / "bin/git"
-        shim.parent.mkdir()
-        shim.write_text(f"""#!/bin/sh
-for arg; do
-  case $arg in {"|".join(steps)})
+        self.wrap_git(f"""for arg; do
+  case $arg in {"|".join(reasons)})
     [ "$SLOW" = "$arg" ] && exec sleep 60
     [ "$SLOW" = each ] && sleep 0.7
     break;;
   esac
-done
-exec '{shutil.which("git")}' "$@"
-""")
-        shim.chmod(0o755)
-        self.env["PATH"] = f"{shim.parent}:{self.env['PATH']}"
+done""")
         runs = {slow: subprocess.Popen([sys.executable, str(SCRIPT), "--timeout", "2"], cwd=self.repo, text=True,
                                        env={**self.env, "SLOW": slow}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                for slow in (*steps, "each")}
+                for slow in reasons}
         for slow, p in runs.items():
             with self.subTest(slow):
                 out, err = p.communicate(timeout=30)
                 self.assertEqual((p.returncode, out, err), (
-                    0, "complexity: not measured here (timeout: copying the base took over 2 s)\n", ""))
+                    0, f"complexity: not measured here (timeout: {reasons[slow]} took over 2 s)\n", ""))
         self.assertEqual((self.leftovers(), self.calls()), ([], []))
 
     def test_a_base_with_a_missing_file_is_the_quiet_line(self):
@@ -695,6 +699,107 @@ exec '{shutil.which("git")}' "$@"
         self.project()
         git(self.repo, "config", "diff.algorithm", "nope")
         self.assert_not_measured("error: unknown value for config 'diff.algorithm': nope")
+
+    # Review round 3: a partial clone, whose git fetches the objects it lacks
+
+    def clone_partially(self, origin, path, *options):
+        """A partial clone of origin at path; returns a log of what is fetched into it from now on."""
+        git(origin, "config", "uploadpack.allowFilter", "true")
+        git(origin.parent, "clone", "-q", "--filter=blob:none", *options, origin.as_uri(), str(path))
+        log, upload_pack = self.repo.parent / "fetched", self.repo.parent / "upload-pack"
+        upload_pack.write_text(f"#!/bin/sh\necho fetched >> '{log}'\nexec git upload-pack \"$@\"\n")
+        upload_pack.chmod(0o755)
+        git(path, "config", "remote.origin.uploadpack", str(upload_pack))
+        return log
+
+    def partial_clone(self, *options):
+        """The repo, now a partial clone without the base's src/a.ts; returns the base and a log of its fetches."""
+        lines = [f"{n}\n" for n in range(60)]
+        base = self.project({"src/a.ts": "".join(lines)}, check=False)
+        git(self.repo, "rm", "-q", "src/a.ts")
+        self.commit({"lib/a.ts": "".join(lines[1:])})
+        origin = self.repo.rename(self.repo.parent / "origin")
+        log = self.clone_partially(origin, self.repo, *options)
+        self.install_check()
+        return base, log
+
+    def fetch_base(self, base, log):
+        """git itself fetches what the clone lacks of the base; the log shows it, and is cleared."""
+        self.assertFalse(log.exists())
+        git(self.repo, "cat-file", "-e", f"{base}:src/a.ts")
+        log.unlink()
+
+    def objects(self):
+        return sorted((self.repo / ".git/objects").rglob("*"))
+
+    def test_nothing_is_fetched_into_a_partial_clone(self):
+        """It would write to the project's .git, and git's child that fetches outlives the timeout."""
+        base, log = self.partial_clone()
+        objects = self.objects()
+        self.assert_not_measured("can't copy the base: this partial clone lacks part of it")
+        self.assertEqual(self.run_script("--base", "1" * 40).returncode, 2)  # nor is the remote asked for it
+        self.assertEqual((self.objects(), log.exists()), (objects, False))
+        self.fetch_base(base, log)
+        objects = self.objects()
+        self.assertEqual(self.measured()["base"], base)
+        self.assertEqual((self.objects(), log.exists()), (objects, False))
+
+    def test_git_diff_fetches_nothing_into_a_partial_clone(self):
+        """In a sparse checkout it may lack a file the change added, which git diff reads to find renames."""
+        self.fetch_base(*(base_and_log := self.partial_clone("--sparse")))
+        objects = self.objects()
+        r = self.run_script()
+        self.assertEqual((r.returncode, r.stderr, self.calls()), (0, "", []))
+        self.assertRegex(r.stdout, r"\Acomplexity: not measured here \(\S.*\)\n\Z")
+        self.assertEqual((self.objects(), base_and_log[1].exists()), (objects, False))
+
+    def git_version(self, version, *, heeds):
+        """The script's git says it is this version, and heeds GIT_NO_LAZY_FETCH or, as older ones do, ignores it."""
+        self.wrap_git(f"""{"" if heeds else "unset GIT_NO_LAZY_FETCH"}
+for arg; do [ "$arg" = version ] && echo 'git version {version}' && exit; done""")
+
+    TOO_OLD = "a partial clone needs git 2.45.1, as an older one would fetch"
+
+    def test_a_partial_clone_needs_a_git_that_heeds_no_lazy_fetch(self):
+        base, log = self.partial_clone()
+        objects = self.objects()
+        for version in ("2.41.0", "2.44.0", "2.45.0", "2.45.GIT", "2.39.5 (Apple Git-154)", "unknown"):
+            with self.subTest(version):
+                self.git_version(version, heeds=False)
+                self.assert_not_measured(self.TOO_OLD)
+                self.assert_not_measured(self.TOO_OLD, "--base", "1" * 40)  # looking for it would fetch
+                self.assertEqual((self.objects(), log.exists()), (objects, False))
+        self.fetch_base(base, log)
+        for version in ("2.45.1", "2.46.0.windows.1", "2.100.0", "3.0.0"):
+            with self.subTest(version):
+                self.git_version(version, heeds=True)
+                self.assertEqual(self.measured()["base"], base)
+
+    def test_only_a_partial_clone_needs_that_git(self):
+        self.project()
+        self.git_version("2.44.0", heeds=False)
+        self.measured()
+        for key, value in (("remote.up/stream.promisor", "true"), ("extensions.partialClone", "up/stream")):
+            with self.subTest(key):
+                git(self.repo, "config", key, value)
+                self.assert_not_measured(self.TOO_OLD)
+                git(self.repo, "config", "--unset", key)
+
+    def test_nothing_is_fetched_into_a_submodule(self):
+        """git diff would run git status in it, which fetches if it is a partial clone, whatever the project is."""
+        self.project()
+        inner = self.repo / "inner"
+        log = self.clone_partially(fixtures.make_repo(self.repo.parent / "origin"), inner, "--no-checkout")
+        base = self.commit()
+        git(inner, "read-tree", "HEAD")
+        git(inner, "rm", "-q", "--cached", "README.md")
+        (inner / "added.md").write_text("a rename, perhaps\n")
+        git(inner, "add", "added.md")
+        for version, heeds in (("2.45.1", True), ("2.44.0", False)):
+            with self.subTest(version):
+                self.git_version(version, heeds=heeds)
+                self.measured("--base", base)
+                self.assertFalse(log.exists())
 
     # Review round 2: folders a killed run left (nothing can catch SIGKILL)
 
