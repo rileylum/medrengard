@@ -263,12 +263,13 @@ manual checks waiting, rulings made, each child's guard note, and any `stuck*.md
    over the code you change, as the project's runner names them (`cargo test --test <file>`,
    `pnpm vitest run <file>`). After each change that passes its tests, run
    `python3 ~/dev/medrengard/hooks/complexity.py` in your checkout: it shows how the complexity of
-   the functions you changed moved since the base, or says the project can't measure it, and then
-   you carry on. A function that got more complex is a reason to look at it again, not a number to
-   chase, and never a reason to stop or to fail. Run the slice's
-   full automated checks once, before committing; a slow suite is no reason to skip that run, and
-   the guard runs the check again before you stop. Tick a check in the outline only when you've seen
-   it pass; fix failures first. Leave manual checks unticked.
+   the functions this stack changed so far, earlier slices included, moved since the base, or says
+   the project can't measure it, and then you carry on. Look again only at those in your Owns: a
+   function that got more complex is a reason to look at it again, not a number to chase, and never
+   a reason to stop or to fail. Run the slice's full automated checks once, before committing; a
+   slow suite is no reason to skip that run, and the guard runs the check again before you stop.
+   Tick a check in the outline only when you've seen it pass; fix failures first. Leave manual
+   checks unticked.
 7. Commit (conventional commit) once the checks pass. If an earlier slice's branch changed, carry
    the stack along with `git rebase --update-refs`.
 8. Mark the slice ✅ in the outline (heading and overview item) and report to the lead in five

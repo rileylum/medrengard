@@ -268,6 +268,11 @@ class ImplementSkillText(unittest.TestCase):
         step_6 = flat.split("6. While you build", 1)[1].split("7. Commit", 1)[0]
         self.assertIn("After each change that passes its tests, run `python3 ~/dev/medrengard/hooks/complexity.py`",
                       step_6)
+        # Mid-stack the report covers the slices below too, which aren't this child's to change
+        self.assertIn("the functions this stack changed so far, earlier slices included", step_6)
+        self.assertIn("Look again only at those in your Owns", step_6)
+        # Advice, not a gate
+        self.assertIn("or says the project can't measure it, and then you carry on", step_6)
         self.assertIn("not a number to chase, and never a reason to stop or to fail", step_6)
 
     def test_both_fix_children_run_the_complexity_script(self):
@@ -284,6 +289,8 @@ class ReviewPacketSkillText(unittest.TestCase):
         self.assertIn("hooks/complexity.py", evidence)
         self.assertIn("insert its output verbatim", evidence)
         self.assertIn("clean checkout of the top slice", evidence)
+        self.assertIn("if the project can't measure it, the script's one line, as it prints it", evidence)
+        self.assertIn("it is advice, not a verdict", evidence)
 
 
 class Docs(unittest.TestCase):
