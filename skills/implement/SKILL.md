@@ -261,10 +261,15 @@ manual checks waiting, rulings made, each child's guard note, and any `stuck*.md
    `Ruling (slice N): <what> — <why> — <cost if wrong>`. These become the packet's drift section.
 6. While you build, run only the tests your change touches: the test files you edit and those
    over the code you change, as the project's runner names them (`cargo test --test <file>`,
-   `pnpm vitest run <file>`). Run the slice's full automated checks once, before committing; a slow
-   suite is no reason to skip that run, and the guard runs the check again before you stop. Tick a
-   check in the outline only when you've seen it pass; fix failures first. Leave manual checks
-   unticked.
+   `pnpm vitest run <file>`). After each change that passes its tests, run
+   `python3 ~/dev/medrengard/hooks/complexity.py` in your checkout: it shows how the complexity of
+   the functions this stack changed so far, earlier slices included, moved since the base, or says
+   the project can't measure it, and then you carry on. Look again only at those in your Owns: a
+   function that got more complex is a reason to look at it again, not a number to chase, and never
+   a reason to stop or to fail. Run the slice's full automated checks once, before committing; a
+   slow suite is no reason to skip that run, and the guard runs the check again before you stop.
+   Tick a check in the outline only when you've seen it pass; fix failures first. Leave manual
+   checks unticked.
 7. Commit (conventional commit) once the checks pass. If an earlier slice's branch changed, carry
    the stack along with `git rebase --update-refs`.
 8. Mark the slice ✅ in the outline (heading and overview item) and report to the lead in five
@@ -316,15 +321,16 @@ lowest branch first, for each affected slice K:
 
 **Fix child** (`fix-N <review file>`): you build the round; no one else will. Read the documents as
 a slice does, then the review file. Fix each item on the affected slice's branch, running only the
-tests it touches while you work (as step 6 of a slice says), then that slice's full checks once,
-commit on top, and carry the stack with `git rebase --update-refs`. Rulings go in `design.html` as
+tests it touches while you work (as step 6 of a slice says) and the complexity script after each
+change that passes its tests, as step 6 says, then that slice's full checks once, commit on top, and
+carry the stack with `git rebase --update-refs`. Rulings go in `design.html` as
 `Ruling (fix N): …`. If you stop, write `stuck-fix-N.md`. Report to the lead in five lines or fewer.
 
 **Codex fix child** (`fix-N-slice-K <review file>`): fix only slice K's findings, on the branch the
-lead checked out, with no git writes; rerun slice K's checks in the sandbox (no network, as for a
-Codex slice child: never ask to escalate for it), write `stuck-fix-N-slice-K.md` if you
-stop, and put a commit message in your report for the lead. Rulings go in `design.html` as
-`Ruling (fix N): …`.
+lead checked out, with no git writes. Run the complexity script after each change that passes its
+tests, as step 6 says. Rerun slice K's checks in the sandbox (no network, as for a Codex slice child:
+never ask to escalate for it), write `stuck-fix-N-slice-K.md` if you stop, and put a commit message
+in your report for the lead. Rulings go in `design.html` as `Ruling (fix N): …`.
 
 ## `stuck.md`
 

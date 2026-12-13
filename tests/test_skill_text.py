@@ -4,6 +4,7 @@ import pathlib
 import unittest
 
 SKILL = pathlib.Path(__file__).resolve().parent.parent / "skills" / "implement" / "SKILL.md"
+REVIEW_PACKET = SKILL.parent.parent / "review-packet" / "SKILL.md"
 ARCHITECTURE = pathlib.Path(__file__).resolve().parent.parent / "docs" / "architecture.md"
 README = pathlib.Path(__file__).resolve().parent.parent / "docs" / "README.md"
 LAUNCHER = pathlib.Path(__file__).resolve().parent.parent / "hooks" / "slice-launch.py"
@@ -259,6 +260,48 @@ class ImplementSkillText(unittest.TestCase):
         self.assertIn("full run", fix)
         self.assertIn("rerun slice K's check as `unset CODEX_SANDBOX_NETWORK_DISABLED; <check>`", fix)
         self.assertIn("network", fix.split("**Codex fix child**", 1)[1])
+
+    # skills-use-quality-report slice 2
+
+    def test_children_run_the_complexity_script_after_each_change(self):
+        flat = " ".join(self.text.split())
+        step_6 = flat.split("6. While you build", 1)[1].split("7. Commit", 1)[0]
+        self.assertIn("After each change that passes its tests, run `python3 ~/dev/medrengard/hooks/complexity.py`",
+                      step_6)
+        # Mid-stack the report covers the slices below too, which aren't this child's to change
+        self.assertIn("the functions this stack changed so far, earlier slices included", step_6)
+        self.assertIn("Look again only at those in your Owns", step_6)
+        # Advice, not a gate
+        self.assertIn("or says the project can't measure it, and then you carry on", step_6)
+        self.assertIn("not a number to chase, and never a reason to stop or to fail", step_6)
+
+    def test_both_fix_children_run_the_complexity_script(self):
+        flat = " ".join(self.text.split())
+        fix, codex_fix = flat.split("**Fix child**", 1)[1].split("## `stuck.md`", 1)[0].split("**Codex fix child**", 1)
+        for paragraph in (fix, codex_fix):
+            self.assertIn("the complexity script after each change that passes its tests, as step 6 says", paragraph)
+
+
+class ReviewPacketSkillText(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        flat = " ".join(REVIEW_PACKET.read_text().split())
+        cls.evidence = flat.split("5. **Evidence:**", 1)[1].split("6. **Findings:**", 1)[0]
+
+    def test_evidence_carries_the_complexity_output_verbatim(self):
+        self.assertIn("hooks/complexity.py", self.evidence)
+        self.assertIn("insert its output verbatim", self.evidence)
+        self.assertIn("clean checkout of the top slice", self.evidence)
+        self.assertIn("if the project can't measure it, the script's one line, as it prints it", self.evidence)
+        self.assertIn("it is advice, not a verdict", self.evidence)
+
+    def test_evidence_says_what_the_complexity_output_trusts_and_misses(self):
+        # Review round 2 (For you a and b): as built, and said plainly
+        self.assertIn("the project's own installed `check`", self.evidence)
+        self.assertIn("a clean `git status` doesn't vouch for", self.evidence)
+        self.assertIn("run with the same trust as the project's checks", self.evidence)
+        self.assertIn("unnamed functions show only when a file's count of them changes, so one can grow while the "
+                      'text says "no changed functions"', self.evidence)
 
 
 class Docs(unittest.TestCase):
