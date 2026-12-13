@@ -14,19 +14,23 @@ from git archive, in a temp folder (medrengard-complexity-*) with a git repo of 
 .git is only read; the folder is removed at the end, on a timeout, SIGTERM and SIGINT too.
 
 A before and an after function pair only when the file is the same (or renamed, by git's -M) and the name
-isn't <arrow> or <anonymous> and occurs once in that file on each side. The rest show as new or gone.
+isn't <arrow> or <anonymous> and occurs equally often in that file on each side; a repeated name pairs in
+file order. The rest are new or gone. Text counts the unnamed ones per file and lists the 10 worst new and
+the 10 worst gone; --format json lists every one, and says how each changed pair was "paired": by "name"
+(it occurs once) or by "order".
 
 Where it can't measure, it prints one line, "complexity: not measured here (<reason>)", or with
 --format json {"supported": false, "reason": "..."}. Exits 0 always, except 2 for bad arguments.
 """
 import argparse, json, os, posixpath, re, shutil, signal, subprocess, sys, tarfile, tempfile, time
-from collections import Counter
+from collections import Counter, defaultdict
 
 METRICS = ("cognitive", "cyclomatic", "nesting", "lines", "params")
 WITH_DELTA = ("cognitive", "cyclomatic")
 UNNAMED = ("<arrow>", "<anonymous>")
 DEFAULT_BRANCHES = ("main", "origin/main", "master", "origin/master")
 NODE_MODULES_DEPTH = 3
+MOST_LISTED = 10  # new rows, and gone rows, in text
 # A caller's GIT_DIR or GIT_INDEX_FILE would point the copy's git init and commit at the project's own .git.
 ENV = {k: v for k, v in os.environ.items()
        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
@@ -211,19 +215,26 @@ def measure(binary, tree, rel, timeout):
 
 def compare(before, after, renames):
     """(changed pairs, new rows, gone rows), each in the order it prints."""
-    def keyed(rows, names):
-        keys = [(names.get(r["file"], r["file"]), r["name"]) for r in rows]
-        count = Counter(keys)
-        return {k: r for k, r in zip(keys, rows) if count[k] == 1 and k[1] not in UNNAMED}
-
-    old, new = keyed(before, renames), keyed(after, {})
-    both = old.keys() & new.keys()
-    changed = [{"file": new[k]["file"], "name": new[k]["name"], "before": old[k], "after": new[k]}
-               for k in both if any(old[k][m] != new[k][m] for m in METRICS)]
-    paired = {id(side[k]) for k in both for side in (old, new)}
-
     def position(row):
         return row["file"], row["line"], row["col"]
+
+    def named(rows, names):
+        groups = defaultdict(list)
+        for r in sorted(rows, key=position):
+            if r["name"] not in UNNAMED:
+                groups[names.get(r["file"], r["file"]), r["name"]].append(r)
+        return groups
+
+    old, new = named(before, renames), named(after, {})
+    changed, paired = [], set()
+    for k in old.keys() & new.keys():
+        if len(old[k]) != len(new[k]):
+            continue
+        how = "name" if len(new[k]) == 1 else "order"
+        for b, a in zip(old[k], new[k]):
+            paired.update((id(b), id(a)))
+            if any(b[m] != a[m] for m in METRICS):
+                changed.append({"file": a["file"], "name": a["name"], "paired": how, "before": b, "after": a})
 
     def worst_first(rows):
         return sorted((r for r in rows if id(r) not in paired), key=lambda r: (-r["cognitive"], *position(r)))
@@ -239,16 +250,27 @@ def moved(before, after):
             yield f"{m} {before[m]}→{after[m]}{delta}"
 
 
-def as_text(result):
-    changed, new, gone = result["changed"], result["new"], result["gone"]
+def as_text(result, renames):
+    def split(rows):
+        return [r for r in rows if r["name"] not in UNNAMED], [r for r in rows if r["name"] in UNNAMED]
+
+    changed = result["changed"]
+    (new, unnamed_after), (gone, unnamed_before) = split(result["new"]), split(result["gone"])
+    before = Counter(renames.get(r["file"], r["file"]) for r in unnamed_before)
+    after = Counter(r["file"] for r in unnamed_after)
+    files = sorted(before.keys() | after.keys())
     lines = [f"complexity, {result['base'][:7]} → working tree ({len(changed)} changed, {len(new)} new, "
-             f"{len(gone)} gone; unnamed functions can't be paired)"]
+             f"{len(gone)} gone, {before.total() + after.total()} unnamed in {len(files)} files; "
+             "unnamed functions can't be paired)"]
     for c in changed:
         lines.append("  ".join([f"  {c['file']}:{c['after']['line']} {c['name']}", *moved(c["before"], c["after"])]))
-    for label, rows in (("new ", new), ("gone", gone)):
-        for r in rows:
-            lines.append("  ".join([f"  {label}  {r['file']}:{r['line']} {r['name']}",
+    lines += [f"  unnamed  {f}: {before[f]} before, {after[f]} after" for f in files]
+    for label, rows in (("new", new), ("gone", gone)):
+        for r in rows[:MOST_LISTED]:
+            lines.append("  ".join([f"  {label:4}  {r['file']}:{r['line']} {r['name']}",
                                     *(f"{m} {r[m]}" for m in METRICS)]))
+        if len(rows) > MOST_LISTED:
+            lines.append(f"  … {len(rows) - MOST_LISTED} more {label} (--format json)")
     return "\n".join(lines if len(lines) > 1 else [*lines, "  no changed functions"])
 
 
@@ -275,6 +297,7 @@ def remove(folder):
 
 
 def compare_with_base(top, base, timeout):
+    """The result, as --format json prints it, and the renames {old path: new path}."""
     binary = os.path.join(top, "node_modules", ".bin", "check")
     if not os.path.isfile(binary):
         raise NotMeasured("no node_modules/.bin/check")
@@ -304,7 +327,8 @@ def compare_with_base(top, base, timeout):
             remove(tmp)
     changed, new, gone = compare([r for r in before if r["file"] in old_files],
                                  [r for r in after if r["file"] in new_files], renames)
-    return {"supported": True, "base": base, "head": "working tree", "changed": changed, "new": new, "gone": gone}
+    return {"supported": True, "base": base, "head": "working tree", "changed": changed, "new": new,
+            "gone": gone}, renames
 
 
 def seconds(text):
@@ -325,6 +349,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, stop)
+    renames = {}
     try:
         top = git(args.cwd, "rev-parse", "--show-toplevel")
         if not top:
@@ -335,13 +360,13 @@ def main():
             base = commit_of(top, args.base)
             if base is None:
                 parser.error(f"--base {args.base} isn't a commit")
-        result = compare_with_base(top, base, args.timeout)
+        result, renames = compare_with_base(top, base, args.timeout)
     except (NotMeasured, OSError) as e:
         result = {"supported": False, "reason": str(e)}
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False))
     elif result["supported"]:
-        print(as_text(result))
+        print(as_text(result, renames))
     else:
         print(f"complexity: not measured here ({result['reason']})")
 

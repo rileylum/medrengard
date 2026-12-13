@@ -165,15 +165,15 @@ class ComplexityTest(unittest.TestCase):
         r = self.run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            f"complexity, {base[:7]} → working tree (2 changed, 4 new, 4 gone; unnamed functions can't be paired)",
+            f"complexity, {base[:7]} → working tree (2 changed, 3 new, 3 gone, 2 unnamed in 1 files; "
+            "unnamed functions can't be paired)",
             "  src/a.ts:11 grew  cognitive 9→15 (+6)  lines 14→20",
             "  src/moved.ts:5 carried  cognitive 7→5 (-2)  cyclomatic 5→4 (-1)  lines 22→19",
+            "  unnamed  src/a.ts: 1 before, 1 after",
             "  new   src/fresh.ts:1 brandNew  cognitive 6  cyclomatic 2  nesting 1  lines 8  params 0",
             "  new   src/a.ts:45 added  cognitive 4  cyclomatic 3  nesting 1  lines 9  params 2",
-            "  new   src/a.ts:55 <arrow>  cognitive 2  cyclomatic 1  nesting 0  lines 3  params 0",
             "  new   src/a.ts:65 twice  cognitive 1  cyclomatic 1  nesting 0  lines 3  params 0",
             "  gone  src/a.ts:40 dropped  cognitive 3  cyclomatic 2  nesting 1  lines 6  params 0",
-            "  gone  src/a.ts:50 <arrow>  cognitive 2  cyclomatic 1  nesting 0  lines 3  params 0",
             "  gone  src/a.ts:60 twice  cognitive 1  cyclomatic 1  nesting 0  lines 3  params 0",
             "  gone  src/a.ts:70 twice  cognitive 1  cyclomatic 1  nesting 0  lines 3  params 0",
         ])
@@ -185,9 +185,10 @@ class ComplexityTest(unittest.TestCase):
         self.assertEqual(list(out), ["supported", "base", "head", "changed", "new", "gone"])
         self.assertEqual((out["base"], out["head"]), (base, "working tree"))
         self.assertEqual(out["changed"], [
-            {"file": "src/a.ts", "name": "grew", "before": row("src/a.ts", "grew", 10, 9, 6, 2, 14),
+            {"file": "src/a.ts", "name": "grew", "paired": "name", "before": row("src/a.ts", "grew", 10, 9, 6, 2, 14),
              "after": row("src/a.ts", "grew", 11, 15, 6, 2, 20)},
-            {"file": "src/moved.ts", "name": "carried", "before": row("src/old.ts", "carried", 5, 7, 5, 1, 22),
+            {"file": "src/moved.ts", "name": "carried", "paired": "name",
+             "before": row("src/old.ts", "carried", 5, 7, 5, 1, 22),
              "after": row("src/moved.ts", "carried", 5, 5, 4, 1, 19)}])
         self.assertEqual([(r["name"], r["line"]) for r in out["new"]],
                          [("brandNew", 1), ("added", 45), ("<arrow>", 55), ("twice", 65)])
@@ -197,8 +198,76 @@ class ComplexityTest(unittest.TestCase):
     def test_nothing_changed(self):
         base = self.project()
         self.assertEqual(self.run_script().stdout.splitlines(), [
-            f"complexity, {base[:7]} → working tree (0 changed, 0 new, 0 gone; unnamed functions can't be paired)",
+            f"complexity, {base[:7]} → working tree (0 changed, 0 new, 0 gone, 0 unnamed in 0 files; "
+            "unnamed functions can't be paired)",
             "  no changed functions"])
+
+    # The amendment after slice 1: repeated names, unnamed functions, the caps
+
+    def edit(self, before, after):
+        """A change to src/a.ts (and a rename, src/old.ts to src/moved.ts) with these rows; returns the base's sha."""
+        base = self.project({"src/a.ts": "a\n", "src/old.ts": "one\ntwo\nthree\nfour\n",
+                             "canned.json": listing(*before)})
+        git(self.repo, "mv", "src/old.ts", "src/moved.ts")
+        self.write({"src/a.ts": "a2\n", "canned.json": listing(*after)})
+        return base
+
+    def test_a_repeated_name_pairs_in_file_order(self):
+        # check lists the worst first, so its order isn't the file's
+        self.edit([row("src/a.ts", "run", 40, 5), row("src/a.ts", "run", 10, 2)],
+                  [row("src/a.ts", "run", 12, 8), row("src/a.ts", "run", 46, 5)])
+        out = self.measured()
+        self.assertEqual(out["changed"], [
+            {"file": "src/a.ts", "name": "run", "paired": "order", "before": row("src/a.ts", "run", 10, 2),
+             "after": row("src/a.ts", "run", 12, 8)}])
+        self.assertEqual((out["new"], out["gone"]), ([], []))
+
+    def test_a_repeated_name_on_one_line_pairs_by_column(self):
+        def at(col, cognitive):
+            return {**row("src/a.ts", "run", 10, cognitive), "col": col}
+
+        self.edit([at(30, 5), at(4, 2)], [at(30, 5), at(4, 3)])
+        self.assertEqual([(c["before"]["col"], c["after"]["col"]) for c in self.measured()["changed"]], [(4, 4)])
+
+    def test_unequal_counts_of_a_name_are_new_and_gone(self):
+        self.edit([row("src/a.ts", "run", 10), row("src/a.ts", "run", 20)],
+                  [row("src/a.ts", "run", 10), row("src/a.ts", "run", 20), row("src/a.ts", "run", 30)])
+        out = self.measured()
+        self.assertEqual(out["changed"], [])
+        self.assertEqual([r["line"] for r in out["new"]], [10, 20, 30])
+        self.assertEqual([r["line"] for r in out["gone"]], [10, 20])
+
+    def test_unnamed_functions_are_one_line_per_file(self):
+        base = self.edit(
+            [row("src/old.ts", "<arrow>", 1), row("src/old.ts", "<anonymous>", 2), row("src/a.ts", "<arrow>", 3)],
+            [row("src/moved.ts", "<arrow>", 1), row("src/a.ts", "<arrow>", 3), row("src/a.ts", "<arrow>", 4)])
+        self.assertEqual(self.run_script().stdout.splitlines(), [
+            f"complexity, {base[:7]} → working tree (0 changed, 0 new, 0 gone, 6 unnamed in 2 files; "
+            "unnamed functions can't be paired)",
+            "  unnamed  src/a.ts: 1 before, 2 after",
+            "  unnamed  src/moved.ts: 2 before, 1 after"])
+        out = self.measured()
+        self.assertEqual((len(out["changed"]), len(out["new"]), len(out["gone"])), (0, 3, 3))
+
+    def test_new_and_gone_are_capped_in_text_only(self):
+        base = self.edit([row("src/a.ts", f"old{n}", n, n) for n in range(1, 12)],
+                         [row("src/a.ts", f"new{n}", n, n) for n in range(1, 14)])
+        header, *lines = self.run_script().stdout.splitlines()
+        self.assertEqual(header, f"complexity, {base[:7]} → working tree (0 changed, 13 new, 11 gone, "
+                                 "0 unnamed in 0 files; unnamed functions can't be paired)")
+        self.assertEqual([line.split("  cyclomatic")[0] for line in lines], [
+            *(f"  new   src/a.ts:{n} new{n}  cognitive {n}" for n in range(13, 3, -1)),
+            "  … 3 more new (--format json)",
+            *(f"  gone  src/a.ts:{n} old{n}  cognitive {n}" for n in range(11, 1, -1)),
+            "  … 1 more gone (--format json)"])
+        out = self.measured()
+        self.assertEqual((len(out["new"]), len(out["gone"])), (13, 11))
+
+    def test_ten_new_need_no_more_line(self):
+        self.edit([], [row("src/a.ts", f"new{n}", n, n) for n in range(1, 11)])
+        lines = self.run_script().stdout.splitlines()
+        self.assertEqual(len(lines), 11)
+        self.assertNotIn("…", "".join(lines))
 
     # Row 6: the base. The default follows the Gate 1 ruling (G2): main, origin/main, master, origin/master.
 
