@@ -27,6 +27,9 @@ counts the unnamed ones of each file where the count moved (where it didn't, one
 the 10 worst new and the 10 worst gone; --format json lists every one, and says how each changed pair was
 "paired": by "name" (it occurs once) or by "order".
 
+A function that check couldn't give a cyclomatic number for shows "not measured" in that cell, and a line under
+the header says why, when check does (--format json: null, and "oxlintUnavailable" with why on each side).
+
 Where it can't measure, it prints one line, "complexity: not measured here (<reason>)", or with
 --format json {"supported": false, "reason": "..."}. Exits 0 always, except 2 for bad arguments.
 """
@@ -34,6 +37,7 @@ import argparse, glob, json, os, posixpath, re, shutil, signal, stat, subprocess
 from collections import Counter, defaultdict
 
 METRICS = ("cognitive", "cyclomatic", "nesting", "lines", "params")
+NULLABLE = ("cyclomatic",)  # null in check's rows where oxlint gave no number
 WITH_DELTA = ("cognitive", "cyclomatic")
 UNNAMED = ("<arrow>", "<anonymous>")
 DEFAULT_BRANCHES = ("main", "origin/main", "master", "origin/master")
@@ -268,11 +272,13 @@ def run_check(binary, args, cwd, timeout):
 
 def is_row(row):
     return (isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("file", "name"))
-            and all(isinstance(row.get(k), int) for k in ("line", "col", *METRICS)))
+            and all(isinstance(row.get(k), int) or (k in NULLABLE and k in row and row[k] is None)
+                    for k in ("line", "col", *METRICS)))
 
 
 def measure(binary, tree, rel, timeout):
-    """check's complexity rows for the project at tree/rel, with each file's path from tree, not from rel."""
+    """check's complexity rows for the project at tree/rel, with each file's path from tree, not from rel, and its
+    reason for having no cyclomatic numbers, or None."""
     code, out, err = run_check(binary, ["--root", os.path.normpath(os.path.join(tree, rel)), "--complexity",
                                         "--format", "json", "--no-fail-on-baseline-growth"], tree, timeout)
     if code not in (0, 1):
@@ -287,7 +293,9 @@ def measure(binary, tree, rel, timeout):
     rows = doc.get("complexity") if isinstance(doc, dict) else None
     if not isinstance(rows, list) or not all(map(is_row, rows)):
         raise NotMeasured("unreadable check output")
-    return [{**r, "file": posixpath.normpath(posixpath.join(rel, r["file"]))} for r in rows]
+    reason = doc.get("oxlintUnavailable")
+    reason = " ".join(reason.split()) if isinstance(reason, str) else None
+    return [{**r, "file": posixpath.normpath(posixpath.join(rel, r["file"]))} for r in rows], reason or None
 
 
 # Comparing
@@ -323,11 +331,16 @@ def compare(before, after, renames):
     return changed, worst_first(after), worst_first(before)
 
 
+def cell(value):
+    return "not measured" if value is None else str(value)
+
+
 def moved(before, after):
     for m in METRICS:
-        if before[m] != after[m]:
-            delta = f" ({after[m] - before[m]:+d})" if m in WITH_DELTA else ""
-            yield f"{m} {before[m]}→{after[m]}{delta}"
+        b, a = before[m], after[m]
+        if b != a:
+            delta = f" ({a - b:+d})" if m in WITH_DELTA and None not in (b, a) else ""
+            yield f"{m} {cell(b)}→{cell(a)}{delta}"
 
 
 def as_text(result, renames):
@@ -335,18 +348,23 @@ def as_text(result, renames):
         return [r for r in rows if r["name"] not in UNNAMED], [r for r in rows if r["name"] in UNNAMED]
 
     def grew(c, metric):
-        return c["after"][metric] - c["before"][metric]
+        b, a = c["before"][metric], c["after"][metric]
+        return 0 if None in (b, a) else a - b
 
     changed = result["changed"]
-    listed = sorted((c for c in changed if any(grew(c, m) for m in METRICS if m != "lines")),
+    listed = sorted((c for c in changed if any(c["before"][m] != c["after"][m] for m in METRICS if m != "lines")),
                     key=lambda c: (-grew(c, "cognitive"), -grew(c, "cyclomatic")))  # then as they were: by position
     (new, unnamed_after), (gone, unnamed_before) = split(result["new"]), split(result["gone"])
     before = Counter(renames.get(r["file"], r["file"]) for r in unnamed_before)
     after = Counter(r["file"] for r in unnamed_after)
     files = sorted(before.keys() | after.keys())
-    lines = [f"complexity, {result['base'][:7]} → working tree ({len(changed)} changed, {len(new)} new, "
-             f"{len(gone)} gone, {before.total() + after.total()} unnamed in {len(files)} files; "
-             "unnamed functions can't be paired)"]
+    header = [f"complexity, {result['base'][:7]} → working tree ({len(changed)} changed, {len(new)} new, "
+              f"{len(gone)} gone, {before.total() + after.total()} unnamed in {len(files)} files; "
+              "unnamed functions can't be paired)"]
+    reasons = result.get("oxlintUnavailable", {})
+    header += [f"  cyclomatic not measured ({side}): {reasons[key]}"
+               for key, side in (("after", "working tree"), ("before", "base")) if reasons.get(key)]
+    lines = []
     for c in listed:
         lines.append("  ".join([f"  {c['file']}:{c['after']['line']} {c['name']}", *moved(c["before"], c["after"])]))
     if len(listed) < len(changed):
@@ -355,10 +373,10 @@ def as_text(result, renames):
     for label, rows in (("new", new), ("gone", gone)):
         for r in rows[:MOST_LISTED]:
             lines.append("  ".join([f"  {label:4}  {r['file']}:{r['line']} {r['name']}",
-                                    *(f"{m} {r[m]}" for m in METRICS)]))
+                                    *(f"{m} {cell(r[m])}" for m in METRICS)]))
         if len(rows) > MOST_LISTED:
             lines.append(f"  … {len(rows) - MOST_LISTED} more {label} (--format json)")
-    return "\n".join(lines if len(lines) > 1 else [*lines, "  no changed functions"])
+    return "\n".join([*header, *(lines or ["  no changed functions"])])
 
 
 # The run
@@ -431,16 +449,18 @@ def compare_with_base(top, base, timeout, max_base):
             old_files, new_files, renames = changed_files(top, base, until)
         except subprocess.TimeoutExpired:
             raise NotMeasured(f"timeout: copying the base and listing the changed files took over {timeout} s")
-        after = measure(binary, top, rel, timeout)
-        before = measure(binary, tree, base_rel, timeout)
+        after, why_after = measure(binary, top, rel, timeout)
+        before, why_before = measure(binary, tree, base_rel, timeout)
     finally:
         ignore_signals()
         if tmp:
             remove(tmp)
     changed, new, gone = compare([r for r in before if r["file"] in old_files],
                                  [r for r in after if r["file"] in new_files], renames)
-    return {"supported": True, "base": base, "head": "working tree", "changed": changed, "new": new,
-            "gone": gone}, renames
+    result = {"supported": True, "base": base, "head": "working tree", "changed": changed, "new": new, "gone": gone}
+    if why_after or why_before:
+        result["oxlintUnavailable"] = {"after": why_after, "before": why_before}
+    return result, renames
 
 
 def at_least_1(text):
