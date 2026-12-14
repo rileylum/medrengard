@@ -10,6 +10,7 @@ from tests import fixtures
 from tests.fixtures import git
 
 SCRIPT = Path(__file__).resolve().parent.parent / "hooks" / "complexity.py"
+DATA = Path(__file__).resolve().parent / "data"
 HELP = "  --complexity   Also list every function's complexity"
 FAKE = f"""#!{sys.executable}
 import json, os, subprocess, sys, time
@@ -476,6 +477,35 @@ class ComplexityTest(unittest.TestCase):
             with self.subTest(canned):
                 self.write({"canned.json": canned})
                 self.assert_not_measured("unreadable check output")
+
+    # complexity-null-cells: standard 0.5.0's rows hold no null, and print as they did before 0.6.0's could
+
+    def change_0_5_0(self):
+        """A change that gives every kind of line in the text, in 0.5.0's rows; returns the base's sha."""
+        return self.edit(
+            [row("src/a.ts", "worse", 10, 9, 6, 2, 14, 1), row("src/a.ts", "better", 30, 7, 5, 1, 22),
+             row("src/a.ts", "branchier", 40, 2, 2), row("src/a.ts", "longer", 50, 2, lines=5),
+             row("src/a.ts", "still", 55), row("src/a.ts", "run", 60), row("src/a.ts", "run", 70, 2),
+             row("src/a.ts", "dropped", 80, 3, 2, 1, 6), row("src/a.ts", "<arrow>", 90),
+             row("src/old.ts", "carried", 5, 4, 3, 1, 9)],
+            [row("src/a.ts", "worse", 11, 15, 8, 3, 20, 2), row("src/a.ts", "better", 35, 5, 4, 1, 22),
+             row("src/a.ts", "branchier", 42, 2, 5), row("src/a.ts", "added", 45, 4, 3, 1, 9, 2),
+             row("src/a.ts", "longer", 52, 2, lines=9), row("src/a.ts", "still", 57), row("src/a.ts", "run", 62),
+             row("src/a.ts", "run", 72, 4), row("src/a.ts", "<arrow>", 92), row("src/a.ts", "<arrow>", 94),
+             row("src/moved.ts", "carried", 5, 6, 3, 1, 9)])
+
+    def printed(self, base, *args):
+        """The script's stdout to the byte, but with <base> for the base's sha, which differs per run."""
+        r = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.repo, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        return r.stdout.replace(base.encode(), b"<base>").replace(base[:7].encode(), b"<base>")
+
+    def test_0_5_0_output_is_unchanged(self):
+        """tests/data/complexity-0.5.0.* are what main's script at 44df883 printed for this change."""
+        base = self.change_0_5_0()
+        for name, args in (("complexity-0.5.0.txt", []), ("complexity-0.5.0.json", ["--format", "json"])):
+            with self.subTest(name):
+                self.assertEqual(self.printed(base, *args), (DATA / name).read_bytes())
 
     # Review round 1: the base copy, and a git that fails
 
