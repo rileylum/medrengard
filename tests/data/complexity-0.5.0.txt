@@ -1,0 +1,10 @@
+complexity, <base> → working tree (6 changed, 1 new, 1 gone, 3 unnamed in 1 files; unnamed functions can't be paired)
+  src/a.ts:11 worse  cognitive 9→15 (+6)  cyclomatic 6→8 (+2)  nesting 2→3  lines 14→20  params 1→2
+  src/a.ts:72 run  cognitive 2→4 (+2)
+  src/moved.ts:5 carried  cognitive 4→6 (+2)
+  src/a.ts:42 branchier  cyclomatic 2→5 (+3)
+  src/a.ts:35 better  cognitive 7→5 (-2)  cyclomatic 5→4 (-1)
+  1 functions changed only in length
+  unnamed  src/a.ts: 1 before, 2 after
+  new   src/a.ts:45 added  cognitive 4  cyclomatic 3  nesting 1  lines 9  params 2
+  gone  src/a.ts:80 dropped  cognitive 3  cyclomatic 2  nesting 1  lines 6  params 0

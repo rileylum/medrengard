@@ -10,6 +10,7 @@ from tests import fixtures
 from tests.fixtures import git
 
 SCRIPT = Path(__file__).resolve().parent.parent / "hooks" / "complexity.py"
+DATA = Path(__file__).resolve().parent / "data"
 HELP = "  --complexity   Also list every function's complexity"
 FAKE = f"""#!{sys.executable}
 import json, os, subprocess, sys, time
@@ -42,6 +43,20 @@ def row(file, name, line, cognitive=1, cyclomatic=1, nesting=0, lines=3, params=
 
 def listing(*rows):
     return {"out": {"findings": [], "slack": [], "complexity": list(rows)}}
+
+
+def recording():
+    """Three rows of what standard 0.6.0's check (f2b5942) printed for itself, but with this project's file names."""
+    return json.loads((DATA / "complexity-0.6.0.json").read_text(encoding="utf-8"))
+
+
+def without_oxlint():
+    """The recording as check gives it when oxlint fails; fallow has no fan-in for one file, which check allows too."""
+    doc = recording()
+    for r in doc["complexity"]:
+        r.update(cyclomatic=None, npath=None)
+    doc["complexity"][0]["fileFanIn"] = None
+    return {**doc, "unmatched": None, "oxlintUnavailable": "oxlint exited 2:\n  boom"}
 
 
 class ComplexityTest(unittest.TestCase):
@@ -475,6 +490,149 @@ class ComplexityTest(unittest.TestCase):
         for canned in ({"raw": "not json"}, {"out": {"findings": []}}, {"out": {"complexity": [{"file": "a"}]}}):
             with self.subTest(canned):
                 self.write({"canned.json": canned})
+                self.assert_not_measured("unreadable check output")
+
+    # complexity-null-cells: standard 0.5.0's rows hold no null, and print as they did before 0.6.0's could
+
+    def change_0_5_0(self):
+        """A change that gives every kind of line in the text, in 0.5.0's rows; returns the base's sha."""
+        return self.edit(
+            [row("src/a.ts", "worse", 10, 9, 6, 2, 14, 1), row("src/a.ts", "better", 30, 7, 5, 1, 22),
+             row("src/a.ts", "branchier", 40, 2, 2), row("src/a.ts", "longer", 50, 2, lines=5),
+             row("src/a.ts", "still", 55), row("src/a.ts", "run", 60), row("src/a.ts", "run", 70, 2),
+             row("src/a.ts", "dropped", 80, 3, 2, 1, 6), row("src/a.ts", "<arrow>", 90),
+             row("src/old.ts", "carried", 5, 4, 3, 1, 9)],
+            [row("src/a.ts", "worse", 11, 15, 8, 3, 20, 2), row("src/a.ts", "better", 35, 5, 4, 1, 22),
+             row("src/a.ts", "branchier", 42, 2, 5), row("src/a.ts", "added", 45, 4, 3, 1, 9, 2),
+             row("src/a.ts", "longer", 52, 2, lines=9), row("src/a.ts", "still", 57), row("src/a.ts", "run", 62),
+             row("src/a.ts", "run", 72, 4), row("src/a.ts", "<arrow>", 92), row("src/a.ts", "<arrow>", 94),
+             row("src/moved.ts", "carried", 5, 6, 3, 1, 9)])
+
+    def printed(self, base, *args):
+        """The script's stdout to the byte, but with <base> for the base's sha, which differs per run."""
+        r = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.repo, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        return r.stdout.replace(base.encode(), b"<base>").replace(base[:7].encode(), b"<base>")
+
+    def test_0_5_0_output_is_unchanged(self):
+        """tests/data/complexity-0.5.0.* are what main's script at 44df883 printed for this change."""
+        base = self.change_0_5_0()
+        for name, args in (("complexity-0.5.0.txt", []), ("complexity-0.5.0.json", ["--format", "json"])):
+            with self.subTest(name):
+                self.assertEqual(self.printed(base, *args), (DATA / name).read_bytes())
+
+    # complexity-null-cells: standard 0.6.0's cyclomatic, npath, fileFanIn and unmatched may be null
+
+    def answers(self, before, after):
+        """A change to the recording's files, with check printing these documents; returns the base's sha."""
+        base = self.project({"src/a.ts": "a\n", "src/b.ts": "b\n", "canned.json": {"out": before}})
+        self.write({"src/a.ts": "a2\n", "src/b.ts": "b2\n", "canned.json": {"out": after}})
+        return base
+
+    def test_a_0_6_0_document_is_measured(self):
+        doc = recording()
+        self.assertEqual(list(doc), ["findings", "slack", "complexity", "unmatched"])
+        for r in doc["complexity"]:
+            self.assertEqual(list(r), ["file", "name", "line", "col", "cognitive", "cyclomatic", "npath", "nesting",
+                                       "lines", "params", "fileFanIn"])
+        self.answers({**doc, "complexity": []}, doc)
+        self.assertEqual(self.measured()["new"], doc["complexity"])  # with the columns the script doesn't read
+
+    def test_a_null_cell_prints_not_measured(self):
+        after = recording()
+        self.assertEqual(after["complexity"][2]["name"], "subset")
+        after["complexity"][2].update(cyclomatic=None, npath=None)
+        base = self.answers(recording(), after)
+        self.assertEqual(self.run_script().stdout.splitlines(), [
+            f"complexity, {base[:7]} → working tree (1 changed, 0 new, 0 gone, 0 unnamed in 0 files; "
+            "unnamed functions can't be paired)",
+            "  src/a.ts:12 subset  cyclomatic 3→not measured"])
+        out = self.measured()
+        self.assertEqual(list(out), ["supported", "base", "head", "changed", "new", "gone"])
+        self.assertEqual([(c["name"], c["before"]["cyclomatic"], c["after"]["cyclomatic"]) for c in out["changed"]],
+                         [("subset", 3, None)])
+
+    def test_a_tree_without_oxlint(self):
+        base = self.answers(recording(), without_oxlint())
+        self.assertEqual(self.run_script().stdout.splitlines(), [
+            f"complexity, {base[:7]} → working tree (3 changed, 0 new, 0 gone, 0 unnamed in 0 files; "
+            "unnamed functions can't be paired)",
+            "  cyclomatic not measured (working tree): oxlint exited 2: boom",
+            "  src/a.ts:12 subset  cyclomatic 3→not measured",
+            "  src/a.ts:30 narrows  cyclomatic 5→not measured",
+            "  src/b.ts:135 cycleFrom  cyclomatic 9→not measured"])
+        out = self.measured()
+        self.assertEqual(list(out), ["supported", "base", "head", "changed", "new", "gone", "oxlintUnavailable"])
+        self.assertEqual(out["oxlintUnavailable"], {"after": "oxlint exited 2: boom", "before": None})
+        self.assertEqual([tuple(c["after"][k] for k in ("name", "cyclomatic", "npath", "fileFanIn"))
+                          for c in out["changed"]],
+                         [("subset", None, None, 1), ("narrows", None, None, 1), ("cycleFrom", None, None, None)])
+
+    def test_a_base_without_oxlint(self):
+        base = self.answers(without_oxlint(), recording())
+        self.assertEqual(self.run_script().stdout.splitlines(), [
+            f"complexity, {base[:7]} → working tree (3 changed, 0 new, 0 gone, 0 unnamed in 0 files; "
+            "unnamed functions can't be paired)",
+            "  cyclomatic not measured (base): oxlint exited 2: boom",
+            "  src/a.ts:12 subset  cyclomatic not measured→3",
+            "  src/a.ts:30 narrows  cyclomatic not measured→5",
+            "  src/b.ts:135 cycleFrom  cyclomatic not measured→9"])
+        self.assertEqual(self.measured()["oxlintUnavailable"], {"after": None, "before": "oxlint exited 2: boom"})
+
+    def test_both_sides_without_oxlint(self):
+        """What a failing oxlint usually gives, as one check measures both sides: the other metrics still compare."""
+        before, after = without_oxlint(), without_oxlint()
+        before["oxlintUnavailable"] = "oxlint took over 60 s"
+        base = self.answers(before, after)
+        reasons = ["  cyclomatic not measured (working tree): oxlint exited 2: boom",
+                   "  cyclomatic not measured (base): oxlint took over 60 s"]
+        self.assertEqual(self.run_script().stdout.splitlines(), [
+            f"complexity, {base[:7]} → working tree (0 changed, 0 new, 0 gone, 0 unnamed in 0 files; "
+            "unnamed functions can't be paired)",
+            *reasons,
+            "  no changed functions"])
+        after["complexity"][0]["cognitive"] = 16
+        after["complexity"][1]["lines"] = 15
+        self.write({"canned.json": {"out": after}})
+        self.assertEqual(self.run_script().stdout.splitlines()[1:], [
+            *reasons,
+            "  src/b.ts:135 cycleFrom  cognitive 15→16 (+1)",
+            "  1 functions changed only in length"])
+        self.assertEqual(self.measured()["oxlintUnavailable"],
+                         {"after": "oxlint exited 2: boom", "before": "oxlint took over 60 s"})
+
+    def test_a_null_cell_in_new_and_gone_rows(self):
+        self.edit([row("src/a.ts", "dropped", 40, 3, None, 1, 6)], [row("src/a.ts", "added", 45, 4, None, 1, 9, 2)])
+        self.assertEqual(self.run_script().stdout.splitlines()[1:], [
+            "  new   src/a.ts:45 added  cognitive 4  cyclomatic not measured  nesting 1  lines 9  params 2",
+            "  gone  src/a.ts:40 dropped  cognitive 3  cyclomatic not measured  nesting 1  lines 6  params 0"])
+
+    def test_a_null_side_sorts_as_no_change(self):
+        self.edit([row("src/a.ts", name, n, 5, 5) for n, name in enumerate(("less", "lost", "more", "top"), 1)],
+                  [row("src/a.ts", "less", 1, 5, 4), row("src/a.ts", "lost", 2, 5, None),
+                   row("src/a.ts", "more", 3, 5, 8), row("src/a.ts", "top", 4, 6, None)])
+        self.assertEqual(self.run_script().stdout.splitlines()[1:], [
+            "  src/a.ts:4 top  cognitive 5→6 (+1)  cyclomatic 5→not measured",
+            "  src/a.ts:3 more  cyclomatic 5→8 (+3)",
+            "  src/a.ts:2 lost  cyclomatic 5→not measured",
+            "  src/a.ts:1 less  cyclomatic 5→4 (-1)"])
+
+    def test_a_reason_that_says_nothing_is_left_out(self):
+        self.answers({**without_oxlint(), "oxlintUnavailable": " \n "}, without_oxlint())
+        self.assertEqual(self.measured()["oxlintUnavailable"], {"after": "oxlint exited 2: boom", "before": None})
+        for reason in (None, "", " \n ", ["boom"], 2):
+            with self.subTest(reason):
+                self.write({"canned.json": {"out": {**without_oxlint(), "oxlintUnavailable": reason}}})
+                self.assertNotIn("oxlintUnavailable", self.measured())
+                self.assertEqual(self.run_script().stdout.splitlines()[1:], ["  no changed functions"])
+
+    def test_no_other_cell_may_be_null(self):
+        self.project()
+        whole = row("src/a.ts", "f", 1)
+        for r in ({k: v for k, v in whole.items() if k != "cyclomatic"}, {**whole, "cyclomatic": "3"},
+                  *({**whole, k: None} for k in ("line", "col", "cognitive", "nesting", "lines", "params"))):
+            with self.subTest(r):
+                self.write({"canned.json": listing(r)})
                 self.assert_not_measured("unreadable check output")
 
     # Review round 1: the base copy, and a git that fails

@@ -1,0 +1,50 @@
+{
+  "findings": [],
+  "slack": [],
+  "complexity": [
+    {
+      "file": "src/b.ts",
+      "name": "cycleFrom",
+      "line": 135,
+      "col": 19,
+      "cognitive": 15,
+      "cyclomatic": 9,
+      "npath": 12,
+      "nesting": 3,
+      "lines": 20,
+      "params": 3,
+      "fileFanIn": 19
+    },
+    {
+      "file": "src/a.ts",
+      "name": "narrows",
+      "line": 30,
+      "col": 24,
+      "cognitive": 4,
+      "cyclomatic": 5,
+      "npath": 9,
+      "nesting": 0,
+      "lines": 14,
+      "params": 2,
+      "fileFanIn": 1
+    },
+    {
+      "file": "src/a.ts",
+      "name": "subset",
+      "line": 12,
+      "col": 16,
+      "cognitive": 2,
+      "cyclomatic": 3,
+      "npath": 4,
+      "nesting": 0,
+      "lines": 4,
+      "params": 2,
+      "fileFanIn": 1
+    }
+  ],
+  "unmatched": {
+    "fallowOnly": 0,
+    "oxlintOnly": 9,
+    "npathMissing": 0
+  }
+}
