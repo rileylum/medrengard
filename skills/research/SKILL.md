@@ -22,6 +22,11 @@ Otherwise draft 2–7 research questions:
 - For codebase work, always include one **standing question**: "What is the repo's single check
   command (and an affected-only variant), which boundary or architecture checks exist and what
   they forbid, and which existing pattern is the one to copy (and which visible one must not be)?"
+- When the item needs a capability (parsing, mutation testing, retries, diffing…), always include a
+  second **standing question**, naming the capability but not the goal: "What already provides
+  <capability> here: the installed dependencies (each direct one's commands and subcommands, from
+  `--help`), the language's and runtime's standard library, and the platform's built-in commands?
+  Name each with its version and the command or API." A missed built-in is a design built twice.
 
 Show them and wait. The user adjusts them. If a question mixes a code fact with an
 outside-world survey, say so and suggest splitting.
