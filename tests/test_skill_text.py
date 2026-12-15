@@ -314,3 +314,13 @@ class Docs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResearchSkillText(unittest.TestCase):
+    """Research asks what already provides a capability before design builds it (fallow mutation was missed, 2026-12-15)."""
+
+    def test_standing_question_covers_installed_tools_and_the_standard_library(self):
+        text = (SKILL.parent.parent / "research" / "SKILL.md").read_text()
+        self.assertIn("What already provides", text)
+        self.assertIn("standard library", text)
+        self.assertIn("commands and subcommands", text)
